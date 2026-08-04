@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FB Interaction Helper</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="shell">
+      <header class="hero">
+        <div class="brand">
+          <img class="logo" src="icons/icon48.png" alt="" width="36" height="36" />
+          <div>
+            <p class="eyebrow">Mostafij Emon</p>
+            <h1>FB Helper</h1>
+          </div>
+        </div>
+        <p class="tagline">
+          Scrolls first · random like/comment · never repeats on the same post
+        </p>
+      </header>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Automation</h2>
+          <span class="badge">Live</span>
+        </div>
+
+        <label class="toggle">
+          <span class="toggle-copy">
+            <strong>Auto-Like</strong>
+            <small>Random posts · max 1 like each</small>
+          </span>
+          <input type="checkbox" id="autoLike" />
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+
+        <label class="toggle">
+          <span class="toggle-copy">
+            <strong>Auto-Comment</strong>
+            <small>Random posts · max 1 comment each</small>
+          </span>
+          <input type="checkbox" id="autoComment" />
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+
+        <label class="toggle">
+          <span class="toggle-copy">
+            <strong>Auto-Scroll</strong>
+            <small>Scroll first, then act occasionally</small>
+          </span>
+          <input type="checkbox" id="autoScroll" />
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Comment</h2>
+        </div>
+        <label class="field">
+          <span>Message</span>
+          <textarea id="commentText" rows="3" placeholder="Nice post!"></textarea>
+        </label>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Session</h2>
+        </div>
+
+        <label class="toggle">
+          <span class="toggle-copy">
+            <strong>Keep Online</strong>
+            <small>Soft presence / tab keep-alive</small>
+          </span>
+          <input type="checkbox" id="keepOnline" />
+          <span class="switch" aria-hidden="true"></span>
+        </label>
+
+        <label class="field compact">
+          <span>Keep-alive interval (minutes)</span>
+          <input type="number" id="keepAliveMinutes" min="1" max="60" step="1" />
+        </label>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Timing</h2>
+          <span class="hint">ms ranges</span>
+        </div>
+        <div class="grid">
+          <label class="chip-field">
+            Like min
+            <input type="number" id="likeMin" min="1000" step="500" />
+          </label>
+          <label class="chip-field">
+            Like max
+            <input type="number" id="likeMax" min="1000" step="500" />
+          </label>
+          <label class="chip-field">
+            Comment min
+            <input type="number" id="commentMin" min="1000" step="500" />
+          </label>
+          <label class="chip-field">
+            Comment max
+            <input type="number" id="commentMax" min="1000" step="500" />
+          </label>
+          <label class="chip-field">
+            Scroll min
+            <input type="number" id="scrollMin" min="500" step="500" />
+          </label>
+          <label class="chip-field">
+            Scroll max
+            <input type="number" id="scrollMax" min="500" step="500" />
+          </label>
+        </div>
+      </section>
+
+      <section class="actions">
+        <button type="button" id="save" class="btn primary">Save settings</button>
+        <div class="btn-row">
+          <button type="button" id="likeOnce" class="btn ghost">Like</button>
+          <button type="button" id="commentOnce" class="btn ghost">Comment</button>
+          <button type="button" id="scrollOnce" class="btn ghost">Scroll</button>
+        </div>
+      </section>
+
+      <p id="status" class="status" role="status"></p>
+
+      <footer class="foot">
+        <a href="https://github.com/mostafijemon24" target="_blank" rel="noreferrer"
+          >github.com/mostafijemon24</a
+        >
+      </footer>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>
