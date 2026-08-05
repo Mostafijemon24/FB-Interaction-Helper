@@ -311,6 +311,12 @@
       return;
     }
 
+    const license = await chrome.runtime.sendMessage({ type: "CHECK_LICENSE" });
+    if (!license?.valid) {
+      stopLoops();
+      return;
+    }
+
     state.busy = true;
     let acted = false;
 
@@ -379,6 +385,12 @@
   }
 
   async function loadSettingsAndMaybeStart() {
+    const license = await chrome.runtime.sendMessage({ type: "CHECK_LICENSE" });
+    if (!license?.valid) {
+      stopLoops();
+      return;
+    }
+
     state.settings = await chrome.runtime.sendMessage({ type: "GET_SETTINGS" });
     if (
       state.settings?.autoLike ||
@@ -409,6 +421,11 @@
   }
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+    if (message?.type === "LICENSE_REVOKED") {
+      stopLoops();
+      sendResponse({ ok: true });
+      return false;
+    }
     if (message?.type === "SETTINGS_UPDATED") {
       loadSettingsAndMaybeStart().then(() => sendResponse({ ok: true }));
       return true;
@@ -420,6 +437,11 @@
     }
     if (message?.type === "RUN_ONCE") {
       (async () => {
+        const license = await chrome.runtime.sendMessage({ type: "CHECK_LICENSE" });
+        if (!license?.valid) {
+          sendResponse({ ok: false, reason: "license" });
+          return;
+        }
         if (message.action === "like") await autoLikeOnce();
         if (message.action === "comment") {
           await autoCommentOnce(message.text || state.settings?.commentText);

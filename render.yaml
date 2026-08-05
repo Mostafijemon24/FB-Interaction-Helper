@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: fb-helper-license
+    runtime: node
+    rootDir: server
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: ADMIN_SECRET
+        generateValue: true
+      - key: TOKEN_DAYS
+        value: "30"
+      - key: NODE_VERSION
+        value: "20"

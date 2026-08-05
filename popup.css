@@ -111,6 +111,21 @@ body {
   background: rgba(13, 148, 136, 0.12);
 }
 
+.badge.warn {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.15);
+}
+
+.badge.ok {
+  color: #0f766e;
+  background: rgba(13, 148, 136, 0.12);
+}
+
+.badge.bad {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.12);
+}
+
 .hint {
   font-size: 11px;
   color: var(--muted);
@@ -319,6 +334,45 @@ input[type="number"]:focus {
 .status.ok {
   color: #0f766e;
   background: rgba(13, 148, 136, 0.1);
+}
+
+.status.bad {
+  color: #b91c1c;
+  background: rgba(239, 68, 68, 0.1);
+}
+
+.auth-card .field {
+  margin-bottom: 10px;
+}
+
+.auth-card .field input[type="text"],
+.auth-card .field input[type="url"] {
+  width: 100%;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--card-solid);
+}
+
+.license-info {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.auth-actions {
+  margin-top: 4px;
+}
+
+.auth-actions .btn.primary {
+  grid-column: auto;
+}
+
+#appPanel[disabled] {
+  opacity: 0.55;
+  pointer-events: none;
 }
 
 .foot {

@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FB Helper · Admin</title>
+    <style>
+      :root {
+        --bg: #0f172a;
+        --card: #1e293b;
+        --ink: #f8fafc;
+        --muted: #94a3b8;
+        --accent: #14b8a6;
+        --danger: #f87171;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        font: 14px/1.5 "Segoe UI", sans-serif;
+        color: var(--ink);
+        background: linear-gradient(160deg, #0f172a, #1e3a5f);
+        min-height: 100vh;
+        padding: 24px;
+      }
+      .wrap { max-width: 920px; margin: 0 auto; }
+      h1 { margin: 0 0 6px; }
+      .sub { color: var(--muted); margin-bottom: 20px; }
+      .card {
+        background: rgba(30, 41, 59, 0.92);
+        border: 1px solid rgba(255,255,255,0.08);
+        border-radius: 16px;
+        padding: 18px;
+        margin-bottom: 16px;
+        box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+      }
+      label { display: block; margin-bottom: 6px; color: var(--muted); font-size: 12px; }
+      input, button {
+        font: inherit;
+        border-radius: 10px;
+        border: 1px solid rgba(255,255,255,0.12);
+        padding: 10px 12px;
+      }
+      input {
+        width: 100%;
+        background: #0b1220;
+        color: var(--ink);
+      }
+      .row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; }
+      button {
+        background: var(--accent);
+        color: #042f2e;
+        border: 0;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      button.secondary {
+        background: transparent;
+        color: var(--ink);
+        border: 1px solid rgba(255,255,255,0.15);
+      }
+      table { width: 100%; border-collapse: collapse; font-size: 12px; }
+      th, td { padding: 10px 8px; border-bottom: 1px solid rgba(255,255,255,0.08); text-align: left; }
+      th { color: var(--muted); font-weight: 600; }
+      .token { font-family: ui-monospace, monospace; word-break: break-all; }
+      .badge { padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+      .active { background: rgba(20,184,166,0.2); color: #5eead4; }
+      .expired, .revoked { background: rgba(248,113,113,0.15); color: #fca5a5; }
+      .new-token {
+        margin-top: 12px;
+        padding: 12px;
+        border-radius: 12px;
+        background: rgba(20,184,166,0.12);
+        border: 1px dashed rgba(20,184,166,0.45);
+      }
+      .actions { display: flex; gap: 8px; margin-top: 12px; }
+    </style>
+  </head>
+  <body>
+    <div class="wrap">
+      <h1>FB Helper Admin</h1>
+      <p class="sub">Generate 30-day API tokens for extension users</p>
+
+      <section class="card">
+        <div class="row">
+          <div>
+            <label>API base URL</label>
+            <input id="apiUrl" value="http://localhost:3847" />
+          </div>
+          <div>
+            <label>Admin secret</label>
+            <input id="adminSecret" type="password" placeholder="ADMIN_SECRET from .env" />
+          </div>
+          <button id="saveConn" class="secondary">Save</button>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="row">
+          <div>
+            <label>User label (optional)</label>
+            <input id="label" placeholder="e.g. Rahim · Dhaka" />
+          </div>
+          <div>
+            <label>Days</label>
+            <input id="days" type="number" min="1" max="365" value="30" />
+          </div>
+          <button id="generate">Generate token</button>
+        </div>
+        <div id="created" class="new-token" hidden></div>
+      </section>
+
+      <section class="card">
+        <div class="actions">
+          <button id="refresh" class="secondary">Refresh list</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Token</th>
+              <th>Label</th>
+              <th>Expires</th>
+              <th>Status</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+      </section>
+    </div>
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const saved = JSON.parse(localStorage.getItem("fbh-admin") || "{}");
+      $("apiUrl").value = saved.apiUrl || "http://localhost:3847";
+      $("adminSecret").value = saved.adminSecret || "";
+
+      function saveConn() {
+        localStorage.setItem(
+          "fbh-admin",
+          JSON.stringify({
+            apiUrl: $("apiUrl").value.trim(),
+            adminSecret: $("adminSecret").value.trim()
+          })
+        );
+      }
+
+      function fmt(ts) {
+        return new Date(ts).toLocaleString();
+      }
+
+      async function api(path, opts = {}) {
+        saveConn();
+        const base = $("apiUrl").value.trim().replace(/\/$/, "");
+        const res = await fetch(`${base}${path}`, {
+          ...opts,
+          headers: {
+            "Content-Type": "application/json",
+            "X-Admin-Secret": $("adminSecret").value.trim(),
+            ...(opts.headers || {})
+          }
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || data.reason || res.statusText);
+        return data;
+      }
+
+      async function loadTokens() {
+        const data = await api("/api/admin/tokens");
+        $("rows").innerHTML = data.tokens
+          .map(
+            (t) => `<tr>
+              <td class="token">${t.token}</td>
+              <td>${t.label || "—"}</td>
+              <td>${fmt(t.expiresAt)}</td>
+              <td><span class="badge ${t.status}">${t.status}</span></td>
+              <td>${
+                t.status === "active"
+                  ? `<button class="secondary" data-revoke="${t.id}">Revoke</button>`
+                  : ""
+              }</td>
+            </tr>`
+          )
+          .join("");
+      }
+
+      $("saveConn").onclick = saveConn;
+      $("refresh").onclick = () => loadTokens().catch(alert);
+      $("generate").onclick = async () => {
+        try {
+          const data = await api("/api/admin/tokens", {
+            method: "POST",
+            body: JSON.stringify({
+              label: $("label").value.trim(),
+              days: Number($("days").value) || 30
+            })
+          });
+          $("created").hidden = false;
+          $("created").innerHTML = `<strong>New token (copy now):</strong><br><span class="token">${data.token}</span><br><small>Expires: ${fmt(data.expiresAt)}</small>`;
+          loadTokens();
+        } catch (e) {
+          alert(e.message);
+        }
+      };
+
+      $("rows").addEventListener("click", async (e) => {
+        const id = e.target?.dataset?.revoke;
+        if (!id) return;
+        if (!confirm("Revoke this token? Users will be logged out on next check.")) return;
+        try {
+          await api(`/api/admin/tokens/${id}`, { method: "DELETE" });
+          loadTokens();
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+
+      loadTokens().catch(() => {});
+    </script>
+  </body>
+</html>
