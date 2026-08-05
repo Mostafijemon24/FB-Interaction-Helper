@@ -56,6 +56,13 @@ async function wakeServer(apiUrl) {
   if (!res.ok) throw new Error("License server not ready");
 }
 
+function normalizeApiUrl(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/admin\/?$/i, "");
+}
+
 function setLocked(reason) {
   $("appPanel").hidden = true;
   $("appPanel").removeAttribute("disabled");
