@@ -309,6 +309,8 @@
             showStatus(e.message || String(e), "err")
           );
       }
+
+      async function loadTokens() {
         const data = await api("/admin/api/tokens");
         const rows = data.tokens || [];
         $("rows").innerHTML = rows.length
