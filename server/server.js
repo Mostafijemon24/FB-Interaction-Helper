@@ -21,12 +21,11 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 app.use(cors());
 app.use(express.json());
-// Serve the admin panel at /admin/
-app.get("/admin", (_req, res) => res.redirect("/admin/"));
-app.use(
-  "/admin",
-  express.static(path.join(__dirname, "public", "admin"))
-);
+// Serve the admin panel without redirect loops.
+const adminIndexPath = path.join(__dirname, "public", "admin", "index.html");
+app.get("/admin", (_req, res) => res.sendFile(adminIndexPath));
+app.get("/admin/", (_req, res) => res.sendFile(adminIndexPath));
+app.use("/admin", express.static(path.join(__dirname, "public", "admin")));
 
 function requireAdmin(req, res, next) {
   const secret = req.headers["x-admin-secret"];
