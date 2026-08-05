@@ -74,25 +74,35 @@ async function disableAutomation() {
   );
 }
 
-async function apiRequest(path, body) {
+async function apiRequest(path, body, timeoutMs = 45000) {
   const base = await getApiUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let res;
   try {
     res = await fetch(`${base}${path}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
+      body: JSON.stringify(body),
+      signal: controller.signal
     });
-  } catch {
-    const err = new Error("Cannot reach license server");
-    err.code = "offline";
-    throw err;
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      const timeoutErr = new Error("License server timeout");
+      timeoutErr.code = "timeout";
+      throw timeoutErr;
+    }
+    const offlineErr = new Error("Cannot reach license server");
+    offlineErr.code = "offline";
+    throw offlineErr;
+  } finally {
+    clearTimeout(timer);
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.reason || data.error || "License request failed");
-    err.code = data.reason || "invalid";
-    throw err;
+    const apiErr = new Error(data.reason || data.error || "License request failed");
+    apiErr.code = data.reason || "invalid";
+    throw apiErr;
   }
   return data;
 }

@@ -37,11 +37,23 @@ function sanitizeToken(raw) {
     .replace(/^["']|["']$/g, "");
 }
 
-function normalizeApiUrl(raw) {
-  return String(raw || "")
-    .trim()
-    .replace(/\/+$/, "")
-    .replace(/\/admin\/?$/i, "");
+function sendBg(message, timeoutMs = 50000) {
+  return Promise.race([
+    chrome.runtime.sendMessage(message),
+    new Promise((_, reject) =>
+      setTimeout(() => {
+        const err = new Error("Extension timeout — reload extension and try again.");
+        reject(err);
+      }, timeoutMs)
+    )
+  ]);
+}
+
+async function wakeServer(apiUrl) {
+  const res = await fetch(`${apiUrl}/api/health`, {
+    signal: AbortSignal.timeout(60000)
+  });
+  if (!res.ok) throw new Error("License server not ready");
 }
 
 function setLocked(reason) {
@@ -231,7 +243,10 @@ async function activateToken() {
       return;
     }
 
-    const result = await chrome.runtime.sendMessage({
+    setStatus("Waking server… first time may take up to 60 seconds.", "ok");
+    await wakeServer(apiUrl);
+
+    const result = await sendBg({
       type: "ACTIVATE_LICENSE",
       token,
       apiUrl
@@ -247,9 +262,11 @@ async function activateToken() {
         result.reason === "expired"
           ? "Token expired. Ask admin for a new one."
           : result.reason === "offline"
-            ? "Cannot reach server. Wait 60s and try again."
-            : result.reason === "invalid"
-              ? "Invalid token. Copy again without extra spaces or ':'"
+            ? "Cannot reach server. Check internet and try again."
+          : result.reason === "timeout"
+            ? "Server too slow. Wait 1 minute and try again."
+          : result.reason === "invalid"
+              ? "Invalid token. Render restart হলে পুরনো token কাজ করে না — Admin থেকে নতুন token নিন।"
               : result.reason || "Connection failed.";
       setStatus(msg, "bad");
       return;
