@@ -29,22 +29,26 @@
         <p id="licenseInfo" class="license-info">
           Enter your 30-day API token to unlock automation.
         </p>
-        <label class="field">
-          <span>License server URL</span>
-          <input
-            type="url"
-            id="apiUrl"
-            placeholder="https://your-app.onrender.com"
-            autocomplete="off"
-          />
-        </label>
-        <label class="field">
-          <span>API token</span>
-          <input type="text" id="apiToken" placeholder="fbh_..." autocomplete="off" />
-        </label>
-        <div class="actions auth-actions">
-          <button type="button" id="activate" class="btn primary">Connect</button>
-          <button type="button" id="logout" class="btn ghost" hidden>Disconnect</button>
+        <div id="licenseForm">
+          <label class="field">
+            <span>License server URL</span>
+            <input
+              type="url"
+              id="apiUrl"
+              placeholder="https://your-app.onrender.com"
+              autocomplete="off"
+            />
+          </label>
+          <label class="field">
+            <span>API token</span>
+            <input type="text" id="apiToken" placeholder="fbh_..." autocomplete="off" />
+          </label>
+          <div class="actions auth-actions">
+            <button type="button" id="activate" class="btn primary">Connect</button>
+          </div>
+        </div>
+        <div id="licenseConnected" class="license-connected" hidden>
+          <button type="button" id="logout" class="btn ghost disconnect-btn">Disconnect</button>
         </div>
         <p id="authStatus" class="status" role="status"></p>
       </section>
