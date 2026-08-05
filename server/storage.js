@@ -51,6 +51,26 @@ export function revokeToken(id) {
   return entry;
 }
 
+export function deleteToken(id) {
+  const db = readDb();
+  const idx = db.tokens.findIndex((t) => t.id === id);
+  if (idx === -1) return null;
+  const entry = db.tokens[idx];
+  const inactive = entry.revoked || Date.now() > entry.expiresAt;
+  if (!inactive) return null;
+  db.tokens.splice(idx, 1);
+  writeDb(db);
+  return entry;
+}
+
+export function clearRevokedTokens() {
+  const db = readDb();
+  const before = db.tokens.length;
+  db.tokens = db.tokens.filter((t) => !t.revoked);
+  writeDb(db);
+  return { removed: before - db.tokens.length };
+}
+
 export function touchToken(raw) {
   const db = readDb();
   const entry = db.tokens.find((t) => t.token === raw);

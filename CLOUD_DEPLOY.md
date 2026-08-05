@@ -33,8 +33,21 @@ Deploy করলে Terminal লাগবে না। Admin শুধু ব্
 |-----|--------|
 | `ADMIN_SECRET` | নিজের শক্ত পাসওয়ার্ড (যেমন `MyAdminKey2026!`) |
 | `TOKEN_DAYS` | `30` |
+| `APP_NAME` | `FB Helper Admin` (optional) |
+| `APP_SUBTITLE` | `Generate 30-day API tokens for extension users` (optional) |
 
 → **Create Web Service**
+
+## Admin bookmark (one-time)
+
+Admin শুধু এই private link bookmark করবে (secret URL-এ একবার):
+
+```
+https://YOUR-APP.onrender.com/admin/?key=YOUR_ADMIN_SECRET
+```
+
+প্রথম visit-এ login হবে, তারপর URL থেকে key সরে যাবে।  
+Secret শুধু Render Environment-এ সেট — Admin panel-এ আর লিখতে হবে না।
 
 ২–৩ মিনিট পর Status = **Live** হবে। URL পাবেন যেমন:
 
