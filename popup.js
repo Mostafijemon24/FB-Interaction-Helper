@@ -1,6 +1,8 @@
 const $ = (id) => document.getElementById(id);
 
 const DEFAULT_API_URL = "https://fb-interaction-helper.onrender.com";
+const LICENSE_KEY = "license";
+const API_URL_KEY = "licenseApiUrl";
 
 function fmtDate(ts) {
   return new Date(ts).toLocaleDateString(undefined, {
@@ -11,14 +13,44 @@ function fmtDate(ts) {
 }
 
 async function getLicense() {
-  try {
-    return (await chrome.runtime.sendMessage({ type: "CHECK_LICENSE" })) || {
-      valid: false,
-      reason: "missing"
-    };
-  } catch {
-    return { valid: false, reason: "offline" };
+  const data = await chrome.storage.local.get(LICENSE_KEY);
+  const license = data[LICENSE_KEY];
+  if (!license?.token || !license?.expiresAt) {
+    return { valid: false, reason: "missing" };
   }
+  if (Date.now() >= license.expiresAt) {
+    return { valid: false, reason: "expired", expiresAt: license.expiresAt };
+  }
+  return {
+    valid: true,
+    expiresAt: license.expiresAt,
+    daysLeft: Math.ceil((license.expiresAt - Date.now()) / (24 * 60 * 60 * 1000)),
+    label: license.label || ""
+  };
+}
+
+async function saveLocalLicense({ apiUrl, token, expiresAt, daysLeft, label }) {
+  await chrome.storage.local.set({
+    [API_URL_KEY]: normalizeApiUrl(apiUrl),
+    [LICENSE_KEY]: {
+      token,
+      expiresAt,
+      daysLeft,
+      label: label || "",
+      activatedAt: Date.now()
+    }
+  });
+}
+
+async function clearLocalLicense() {
+  await chrome.storage.local.remove(LICENSE_KEY);
+  await chrome.storage.sync.set({
+    autoLike: false,
+    autoComment: false,
+    autoScroll: false,
+    keepOnline: false
+  });
+  chrome.runtime.sendMessage({ type: "LOGOUT_LICENSE" }).catch(() => {});
 }
 
 function setStatus(text, type = "ok") {
@@ -35,17 +67,6 @@ function sanitizeToken(raw) {
     .trim()
     .replace(/[:\s]+$/g, "")
     .replace(/^["']|["']$/g, "");
-}
-
-function sendBg(message, timeoutMs = 8000) {
-  return Promise.race([
-    chrome.runtime.sendMessage(message),
-    new Promise((_, reject) =>
-      setTimeout(() => {
-        reject(new Error("Extension busy — close and reopen popup, then try again."));
-      }, timeoutMs)
-    )
-  ]);
 }
 
 async function wakeServer(apiUrl) {
@@ -133,14 +154,8 @@ async function ensureHostPermission(apiUrl) {
 }
 
 async function load() {
-  let apiUrl = DEFAULT_API_URL;
-  try {
-    const res = await chrome.runtime.sendMessage({ type: "GET_API_URL" });
-    apiUrl = normalizeApiUrl(res?.apiUrl || DEFAULT_API_URL);
-  } catch {
-    apiUrl = DEFAULT_API_URL;
-  }
-  $("apiUrl").value = apiUrl;
+  const stored = await chrome.storage.local.get(API_URL_KEY);
+  $("apiUrl").value = normalizeApiUrl(stored[API_URL_KEY] || DEFAULT_API_URL);
   await refreshLicenseUi();
   const s = await chrome.storage.sync.get(null);
   $("autoLike").checked = !!s.autoLike;
@@ -279,8 +294,7 @@ async function activateToken() {
       return;
     }
 
-    await sendBg({
-      type: "SAVE_LICENSE",
+    await saveLocalLicense({
       apiUrl,
       token,
       expiresAt: result.expiresAt,
@@ -299,7 +313,7 @@ async function activateToken() {
 }
 
 async function logout() {
-  await chrome.runtime.sendMessage({ type: "LOGOUT_LICENSE" });
+  await clearLocalLicense();
   await refreshLicenseUi();
   setStatus("Disconnected. Extension is locked.", "bad");
 }
