@@ -370,6 +370,14 @@ input[type="number"]:focus {
   grid-column: auto;
 }
 
+#authStatus.status {
+  margin-top: 10px;
+}
+
+#authStatus.status:empty {
+  display: none;
+}
+
 #appPanel[disabled] {
   opacity: 0.55;
   pointer-events: none;

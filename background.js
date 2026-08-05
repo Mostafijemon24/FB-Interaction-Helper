@@ -98,7 +98,11 @@ async function apiRequest(path, body) {
 }
 
 async function activateToken(token) {
-  const data = await apiRequest("/api/auth/activate", { token });
+  const clean = String(token || "")
+    .trim()
+    .replace(/[:\s]+$/g, "")
+    .replace(/^["']|["']$/g, "");
+  const data = await apiRequest("/api/auth/activate", { token: clean });
   const license = {
     token,
     expiresAt: data.expiresAt,

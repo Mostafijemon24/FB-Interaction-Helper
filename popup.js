@@ -1,5 +1,7 @@
 const $ = (id) => document.getElementById(id);
 
+const DEFAULT_API_URL = "https://fb-interaction-helper.onrender.com";
+
 function fmtDate(ts) {
   return new Date(ts).toLocaleDateString(undefined, {
     year: "numeric",
@@ -9,12 +11,42 @@ function fmtDate(ts) {
 }
 
 async function getLicense() {
-  return chrome.runtime.sendMessage({ type: "CHECK_LICENSE" });
+  try {
+    return (await chrome.runtime.sendMessage({ type: "CHECK_LICENSE" })) || {
+      valid: false,
+      reason: "missing"
+    };
+  } catch {
+    return { valid: false, reason: "offline" };
+  }
+}
+
+function setStatus(text, type = "ok") {
+  for (const id of ["authStatus", "status"]) {
+    const el = $(id);
+    if (!el) continue;
+    el.textContent = text || "";
+    el.className = text ? `status ${type === "ok" ? "ok" : "bad"}` : "status";
+  }
+}
+
+function sanitizeToken(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/[:\s]+$/g, "")
+    .replace(/^["']|["']$/g, "");
+}
+
+function normalizeApiUrl(raw) {
+  return String(raw || "")
+    .trim()
+    .replace(/\/+$/, "")
+    .replace(/\/admin\/?$/i, "");
 }
 
 function setLocked(reason) {
-  $("appPanel").hidden = false;
-  $("appPanel").setAttribute("disabled", "");
+  $("appPanel").hidden = true;
+  $("appPanel").removeAttribute("disabled");
   $("licenseBadge").textContent = "Locked";
   $("licenseBadge").className = "badge warn";
   $("licenseInfo").textContent =
@@ -64,9 +96,20 @@ async function ensureHostPermission(apiUrl) {
 }
 
 async function load() {
-  const { apiUrl } = await chrome.runtime.sendMessage({ type: "GET_API_URL" });
-  $("apiUrl").value = apiUrl || "";
-  await chrome.runtime.sendMessage({ type: "REFRESH_LICENSE" }).catch(() => {});
+  let apiUrl = DEFAULT_API_URL;
+  try {
+    const res = await chrome.runtime.sendMessage({ type: "GET_API_URL" });
+    apiUrl = normalizeApiUrl(res?.apiUrl || DEFAULT_API_URL);
+  } catch {
+    apiUrl = DEFAULT_API_URL;
+  }
+  $("apiUrl").value = apiUrl;
+
+  try {
+    await chrome.runtime.sendMessage({ type: "REFRESH_LICENSE" });
+  } catch {
+    // Service worker may be waking up.
+  }
   await refreshLicenseUi();
   const s = await chrome.storage.sync.get(null);
   $("autoLike").checked = !!s.autoLike;
@@ -90,8 +133,7 @@ async function load() {
 async function ensureLicensed() {
   const license = await getLicense();
   if (!license.valid) {
-    $("status").textContent = "Connect a valid API token first.";
-    $("status").className = "status bad";
+    setStatus("Connect a valid API token first.", "bad");
     return false;
   }
   return true;
@@ -138,8 +180,7 @@ async function save() {
     )
   );
 
-  $("status").textContent = "Saved. Open a Facebook tab for loops to run.";
-  $("status").className = "status ok";
+  setStatus("Saved. Open a Facebook tab for loops to run.", "ok");
 }
 
 async function runOnce(action) {
@@ -151,8 +192,7 @@ async function runOnce(action) {
   });
 
   if (!tab?.id || !/facebook\.com/.test(tab.url || "")) {
-    $("status").textContent = "Activate a facebook.com tab first.";
-    $("status").className = "status bad";
+    setStatus("Activate a facebook.com tab first.", "bad");
     return;
   }
 
@@ -162,79 +202,83 @@ async function runOnce(action) {
     text: $("commentText").value.trim()
   });
 
-  $("status").textContent = `Triggered ${action} on the active tab.`;
-  $("status").className = "status ok";
+  setStatus(`Triggered ${action} on the active tab.`, "ok");
 }
 
 async function activateToken() {
-  const token = $("apiToken").value.trim();
-  const apiUrl = $("apiUrl").value.trim().replace(/\/$/, "");
+  const token = sanitizeToken($("apiToken").value);
+  const apiUrl = normalizeApiUrl($("apiUrl").value);
+  $("apiToken").value = token;
+  $("apiUrl").value = apiUrl;
+
   if (!apiUrl) {
-    $("status").textContent = "Enter license server URL (Render URL).";
-    $("status").className = "status bad";
+    setStatus("Enter license server URL.", "bad");
     return;
   }
-  if (!token) {
-    $("status").textContent = "Paste your API token first.";
-    $("status").className = "status bad";
+  if (!token || !token.startsWith("fbh_")) {
+    setStatus("Paste a valid token starting with fbh_", "bad");
     return;
   }
 
   $("activate").disabled = true;
-  $("status").textContent = "Connecting…";
-  $("status").className = "status";
+  $("activate").textContent = "Connecting…";
+  setStatus("Connecting… first time may take up to 60 seconds.", "ok");
 
-  const allowed = await ensureHostPermission(apiUrl);
-  if (!allowed) {
+  try {
+    const allowed = await ensureHostPermission(apiUrl);
+    if (!allowed) {
+      setStatus("Allow extension permission for the license server.", "bad");
+      return;
+    }
+
+    const result = await chrome.runtime.sendMessage({
+      type: "ACTIVATE_LICENSE",
+      token,
+      apiUrl
+    });
+
+    if (!result) {
+      setStatus("No response from extension. Reload extension and try again.", "bad");
+      return;
+    }
+
+    if (!result.valid) {
+      const msg =
+        result.reason === "expired"
+          ? "Token expired. Ask admin for a new one."
+          : result.reason === "offline"
+            ? "Cannot reach server. Wait 60s and try again."
+            : result.reason === "invalid"
+              ? "Invalid token. Copy again without extra spaces or ':'"
+              : result.reason || "Connection failed.";
+      setStatus(msg, "bad");
+      return;
+    }
+
+    await refreshLicenseUi();
+    setStatus(`Connected · valid until ${fmtDate(result.expiresAt)}`, "ok");
+  } catch (err) {
+    setStatus(String(err.message || err), "bad");
+  } finally {
     $("activate").disabled = false;
-    $("status").textContent = "Permission denied for that server URL.";
-    $("status").className = "status bad";
-    return;
+    $("activate").textContent = "Connect";
   }
-
-  const result = await chrome.runtime.sendMessage({
-    type: "ACTIVATE_LICENSE",
-    token,
-    apiUrl
-  });
-
-  $("activate").disabled = false;
-
-  if (!result.valid) {
-    const msg =
-      result.reason === "expired"
-        ? "Token expired. Ask admin for a new one."
-        : result.reason === "offline"
-          ? "Cannot reach server. Check URL / Render status."
-          : "Invalid or revoked token.";
-    $("status").textContent = msg;
-    $("status").className = "status bad";
-    return;
-  }
-
-  await refreshLicenseUi();
-  $("status").textContent = `Connected · valid until ${fmtDate(result.expiresAt)}`;
-  $("status").className = "status ok";
 }
 
 async function logout() {
   await chrome.runtime.sendMessage({ type: "LOGOUT_LICENSE" });
   await refreshLicenseUi();
-  $("status").textContent = "Disconnected. Extension is locked.";
-  $("status").className = "status bad";
+  setStatus("Disconnected. Extension is locked.", "bad");
 }
 
 $("save").addEventListener("click", () => {
-  save().catch((err) => {
-    $("status").textContent = String(err.message || err);
-    $("status").className = "status bad";
-  });
+  save().catch((err) => setStatus(String(err.message || err), "bad"));
 });
 
 $("likeOnce").addEventListener("click", () => runOnce("like"));
 $("commentOnce").addEventListener("click", () => runOnce("comment"));
 $("scrollOnce").addEventListener("click", () => runOnce("scroll"));
-$("activate").addEventListener("click", () => activateToken().catch(console.error));
+$("activate").addEventListener("click", () => activateToken());
 $("logout").addEventListener("click", () => logout().catch(console.error));
 
 load();
