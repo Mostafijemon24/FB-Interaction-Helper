@@ -309,7 +309,45 @@ async function activateToken() {
   }
 }
 
-async function logout() {
+async function shareLicenseDetails(apiUrl, token) {
+  const cleanUrl = normalizeApiUrl(apiUrl);
+  const cleanToken = sanitizeToken(token);
+  const text = [
+    "FB Helper License",
+    "",
+    `License server URL: ${cleanUrl}`,
+    `API token: ${cleanToken}`,
+    "",
+    "Extension popup → paste URL + token → Connect"
+  ].join("\n");
+
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: "FB Helper License", text });
+      setStatus("Shared successfully.", "ok");
+      return;
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+    }
+  }
+
+  await navigator.clipboard.writeText(text);
+  setStatus("License details copied to clipboard.", "ok");
+}
+
+async function shareLicense() {
+  const apiUrl = normalizeApiUrl($("apiUrl").value);
+  const token = sanitizeToken($("apiToken").value);
+  if (!apiUrl || !token) {
+    setStatus("Enter license URL and token before sharing.", "bad");
+    return;
+  }
+  try {
+    await shareLicenseDetails(apiUrl, token);
+  } catch {
+    setStatus("Could not share. Copy URL and token manually.", "bad");
+  }
+}
   await clearLocalLicense();
   await refreshLicenseUi();
   setStatus("Disconnected. Extension is locked.", "bad");
@@ -323,6 +361,7 @@ $("likeOnce").addEventListener("click", () => runOnce("like"));
 $("commentOnce").addEventListener("click", () => runOnce("comment"));
 $("scrollOnce").addEventListener("click", () => runOnce("scroll"));
 $("activate").addEventListener("click", () => activateToken());
+$("shareLicense").addEventListener("click", () => shareLicense());
 $("logout").addEventListener("click", () => logout().catch(console.error));
 
 load();

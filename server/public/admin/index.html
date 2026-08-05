@@ -88,7 +88,31 @@
         border-radius: 12px;
         background: rgba(20,184,166,0.12);
         border: 1px dashed rgba(20,184,166,0.45);
-        text-align: center;
+      }
+      .share-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 10px;
+        margin-top: 10px;
+      }
+      .share-row label {
+        display: block;
+        margin-bottom: 6px;
+        color: var(--muted);
+        font-size: 12px;
+      }
+      .share-row input {
+        width: 100%;
+        background: #0b1220;
+        color: var(--ink);
+        font-family: ui-monospace, monospace;
+        font-size: 11px;
+      }
+      .share-actions {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+        margin-top: 10px;
       }
       .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; justify-content: center; }
       .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -224,7 +248,67 @@
         if (meta.tokenDays) $("days").value = meta.tokenDays;
       }
 
-      async function loadTokens() {
+      function getServerUrl() {
+        return window.location.origin;
+      }
+
+      async function shareCreatedLicense(token) {
+        const apiUrl = getServerUrl();
+        const text = [
+          "FB Helper License",
+          "",
+          `License server URL: ${apiUrl}`,
+          `API token: ${token}`,
+          "",
+          "Extension popup → paste URL + token → Connect"
+        ].join("\n");
+
+        if (navigator.share) {
+          try {
+            await navigator.share({ title: "FB Helper License", text });
+            showStatus("Shared successfully.", "ok");
+            return;
+          } catch (err) {
+            if (err?.name === "AbortError") return;
+          }
+        }
+
+        await navigator.clipboard.writeText(text);
+        showStatus("License details copied to clipboard.", "ok");
+      }
+
+      function renderCreatedToken(data) {
+        const apiUrl = getServerUrl();
+        $("created").hidden = false;
+        $("created").innerHTML = `
+          <strong>New token (copy now)</strong>
+          <div class="share-row">
+            <div>
+              <label>License server URL</label>
+              <input id="createdUrl" readonly value="${apiUrl}" />
+            </div>
+            <div>
+              <label>API token</label>
+              <input id="createdToken" readonly value="${data.token}" />
+            </div>
+          </div>
+          <div class="share-actions">
+            <button type="button" class="secondary" id="copyCreated">Copy</button>
+            <button type="button" id="shareCreated">Share</button>
+          </div>
+          <small>Expires: ${fmt(data.expiresAt)}</small>
+        `;
+        $("copyCreated").onclick = async () => {
+          await navigator.clipboard.writeText(
+            `URL: ${apiUrl}\nToken: ${data.token}`
+          );
+          showStatus("Copied URL + token.", "ok");
+        };
+        $("shareCreated").onclick = () =>
+          shareCreatedLicense(data.token).catch((e) =>
+            showStatus(e.message || String(e), "err")
+          );
+      }
         const data = await api("/admin/api/tokens");
         const rows = data.tokens || [];
         $("rows").innerHTML = rows.length
@@ -291,8 +375,7 @@
               days: Number($("days").value) || 30
             })
           });
-          $("created").hidden = false;
-          $("created").innerHTML = `<strong>New token (copy now)</strong><br><span class="token">${data.token}</span><br><small>Expires: ${fmt(data.expiresAt)}</small>`;
+          renderCreatedToken(data);
           showStatus("Token created — share with user.", "ok");
           await loadTokens();
         } catch (e) {
