@@ -6,12 +6,9 @@
     <title>FB Helper · Admin</title>
     <style>
       :root {
-        --bg: #0f172a;
-        --card: #1e293b;
         --ink: #f8fafc;
         --muted: #94a3b8;
         --accent: #14b8a6;
-        --danger: #f87171;
       }
       * { box-sizing: border-box; }
       body {
@@ -23,16 +20,21 @@
         padding: 24px;
       }
       .wrap { max-width: 920px; margin: 0 auto; }
-      h1 { margin: 0 0 6px; }
-      .sub { color: var(--muted); margin-bottom: 20px; }
-      .hint {
-        margin: 0 0 14px;
-        padding: 10px 12px;
-        border-radius: 10px;
-        background: rgba(20, 184, 166, 0.1);
-        border: 1px solid rgba(20, 184, 166, 0.25);
-        color: #99f6e4;
-        font-size: 12px;
+      .hero {
+        text-align: center;
+        margin-bottom: 22px;
+        padding: 8px 0 4px;
+      }
+      .hero h1 {
+        margin: 0 0 8px;
+        font-size: 28px;
+        letter-spacing: -0.03em;
+      }
+      .hero .sub {
+        margin: 0 auto;
+        max-width: 520px;
+        color: var(--muted);
+        font-size: 14px;
       }
       .card {
         background: rgba(30, 41, 59, 0.92);
@@ -54,7 +56,7 @@
         background: #0b1220;
         color: var(--ink);
       }
-      .row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 10px; align-items: end; }
+      .row { display: grid; grid-template-columns: 1fr 120px auto; gap: 10px; align-items: end; }
       button {
         background: var(--accent);
         color: #042f2e;
@@ -66,6 +68,11 @@
         background: transparent;
         color: var(--ink);
         border: 1px solid rgba(255,255,255,0.15);
+      }
+      button.danger {
+        background: rgba(248,113,113,0.18);
+        color: #fecaca;
+        border: 1px solid rgba(248,113,113,0.35);
       }
       button:disabled { opacity: 0.6; cursor: wait; }
       table { width: 100%; border-collapse: collapse; font-size: 12px; }
@@ -81,14 +88,17 @@
         border-radius: 12px;
         background: rgba(20,184,166,0.12);
         border: 1px dashed rgba(20,184,166,0.45);
+        text-align: center;
       }
-      .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+      .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; justify-content: center; }
+      .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
       .status {
         margin: 0 0 14px;
         padding: 10px 12px;
         border-radius: 10px;
         font-size: 13px;
         display: none;
+        text-align: center;
       }
       .status.show { display: block; }
       .status.ok {
@@ -101,89 +111,62 @@
         border: 1px solid rgba(248,113,113,0.35);
         color: #fecaca;
       }
+      .login-card { text-align: center; }
+      .login-card p { color: var(--muted); margin: 0 0 12px; }
     </style>
   </head>
   <body>
     <div class="wrap">
-      <h1>FB Helper Admin</h1>
-      <p class="sub">Generate 30-day API tokens for extension users</p>
-
-      <p class="hint">
-        <strong>Admin secret কোথায়?</strong> Render Dashboard → আপনার Web Service →
-        <strong>Environment</strong> → <code>ADMIN_SECRET</code> এর Value কপি করে নিচে পেস্ট করুন।
-        (Alert-এ secret দেখায় না — শুধু error message দেখায়।)
-      </p>
+      <header class="hero">
+        <h1 id="appTitle">FB Helper Admin</h1>
+        <p id="appSubtitle" class="sub">Generate 30-day API tokens for extension users</p>
+      </header>
 
       <div id="status" class="status" role="status"></div>
 
-      <section class="card">
-        <div class="row">
-          <div>
-            <label>API base URL</label>
-            <input id="apiUrl" />
-          </div>
-          <div>
-            <label>Admin secret</label>
-            <input id="adminSecret" type="password" placeholder="Render ADMIN_SECRET value" />
-          </div>
-          <button id="saveConn" class="secondary">Save</button>
-        </div>
-        <div class="actions">
-          <button id="testConn" class="secondary" type="button">Test connection</button>
-        </div>
+      <section id="loginCard" class="card login-card" hidden>
+        <p>Admin access required. Open your private admin link once:</p>
+        <code>/admin/?key=YOUR_ADMIN_SECRET</code>
       </section>
 
-      <section class="card">
-        <div class="row">
-          <div>
-            <label>User label (optional)</label>
-            <input id="label" placeholder="e.g. Rahim · Dhaka" />
+      <div id="mainPanel" hidden>
+        <section class="card">
+          <div class="row">
+            <div>
+              <label>User label (optional)</label>
+              <input id="label" placeholder="e.g. Rahim · Dhaka" />
+            </div>
+            <div>
+              <label>Days</label>
+              <input id="days" type="number" min="1" max="365" value="30" />
+            </div>
+            <button id="generate" type="button">Generate token</button>
           </div>
-          <div>
-            <label>Days</label>
-            <input id="days" type="number" min="1" max="365" value="30" />
-          </div>
-          <button id="generate" type="button">Generate token</button>
-        </div>
-        <div id="created" class="new-token" hidden></div>
-      </section>
+          <div id="created" class="new-token" hidden></div>
+        </section>
 
-      <section class="card">
-        <div class="actions">
-          <button id="refresh" class="secondary" type="button">Refresh list</button>
-        </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Token</th>
-              <th>Label</th>
-              <th>Expires</th>
-              <th>Status</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody id="rows"></tbody>
-        </table>
-      </section>
+        <section class="card">
+          <div class="actions">
+            <button id="refresh" class="secondary" type="button">Refresh list</button>
+            <button id="clearRevoked" class="danger" type="button">Clear all revoked</button>
+          </div>
+          <table>
+            <thead>
+              <tr>
+                <th>Token</th>
+                <th>Label</th>
+                <th>Expires</th>
+                <th>Status</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </section>
+      </div>
     </div>
     <script>
       const $ = (id) => document.getElementById(id);
-      function normalizeBase(url) {
-        let base = String(url || "").trim().replace(/\/+$/, "");
-        // Common mistake: pasting the admin page URL instead of API root.
-        base = base.replace(/\/admin\/?$/i, "");
-        return base;
-      }
-
-      const defaultApiUrl =
-        window.location.origin.includes("localhost") ||
-        window.location.origin.includes("127.0.0.1")
-          ? "http://localhost:3847"
-          : window.location.origin;
-
-      const saved = JSON.parse(localStorage.getItem("fbh-admin") || "{}");
-      $("apiUrl").value = normalizeBase(saved.apiUrl || defaultApiUrl);
-      $("adminSecret").value = saved.adminSecret || "";
 
       function showStatus(text, type = "ok") {
         const el = $("status");
@@ -191,68 +174,34 @@
         el.className = `status show ${type === "ok" ? "ok" : "err"}`;
       }
 
-      function saveConn() {
-        const apiUrl = normalizeBase($("apiUrl").value);
-        $("apiUrl").value = apiUrl;
-        localStorage.setItem(
-          "fbh-admin",
-          JSON.stringify({
-            apiUrl,
-            adminSecret: $("adminSecret").value
-          })
-        );
-        showStatus(`Saved. API root: ${apiUrl}`, "ok");
-      }
-
       function fmt(ts) {
         return new Date(ts).toLocaleString();
       }
 
-      function getSecret() {
-        return $("adminSecret").value.trim();
-      }
-
-      function parseApiError(text, status) {
-        if (text.includes("Cannot POST /api/admin/tokens")) {
-          return "Cannot POST /api/admin/tokens — Render redeploy করুন, এবং API URL শুধু https://fb-interaction-helper.onrender.com রাখুন (/admin নয়)।";
-        }
-        if (text.includes("Cannot GET /api/admin/tokens")) {
-          return "Cannot GET /api/admin/tokens — API URL ভুল বা পুরনো deploy। Render → Manual Deploy চাপুন।";
-        }
-        try {
-          const data = JSON.parse(text);
-          return data.error || data.reason;
-        } catch {
-          return text || `HTTP ${status}`;
+      async function ensureSession() {
+        const urlKey = new URLSearchParams(window.location.search).get("key");
+        if (urlKey) {
+          const res = await fetch("/admin/api/session", {
+            method: "POST",
+            credentials: "include",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ key: urlKey })
+          });
+          if (res.ok) {
+            history.replaceState({}, "", "/admin/");
+          }
         }
       }
 
       async function api(path, opts = {}) {
-        saveConn();
-        const base = normalizeBase($("apiUrl").value);
-        $("apiUrl").value = base;
-        const secret = getSecret();
-
-        if (!secret) {
-          throw new Error("Admin secret খালি। Render Environment থেকে ADMIN_SECRET পেস্ট করুন।");
-        }
-
-        let res;
-        try {
-          res = await fetch(`${base}${path}`, {
-            ...opts,
-            headers: {
-              "Content-Type": "application/json",
-              "X-Admin-Secret": secret,
-              ...(opts.headers || {})
-            }
-          });
-        } catch {
-          throw new Error(
-            "Server reach করা যাচ্ছে না। API URL ঠিক আছে কিনা দেখুন (Render URL হতে হবে)।"
-          );
-        }
-
+        const res = await fetch(path, {
+          credentials: "include",
+          ...opts,
+          headers: {
+            "Content-Type": "application/json",
+            ...(opts.headers || {})
+          }
+        });
         const text = await res.text();
         let data = {};
         try {
@@ -260,54 +209,58 @@
         } catch {
           data = {};
         }
-
         if (!res.ok) {
-          if (res.status === 401) {
-            throw new Error(
-              "Unauthorized admin — ADMIN_SECRET ভুল। Render → Environment → ADMIN_SECRET এর exact value দিন।"
-            );
-          }
-          throw new Error(parseApiError(text, res.status));
+          throw new Error(data.error || data.hint || text || `HTTP ${res.status}`);
         }
         return data;
       }
 
+      async function loadMeta() {
+        const meta = await api("/admin/api/meta");
+        $("appTitle").textContent = meta.appName || "FB Helper Admin";
+        $("appSubtitle").textContent =
+          meta.subtitle || `Generate ${meta.tokenDays || 30}-day API tokens for extension users`;
+        document.title = `${meta.appName || "FB Helper Admin"} · Admin`;
+        if (meta.tokenDays) $("days").value = meta.tokenDays;
+      }
+
       async function loadTokens() {
-        const data = await api("/api/admin/tokens");
+        const data = await api("/admin/api/tokens");
         const rows = data.tokens || [];
         $("rows").innerHTML = rows.length
           ? rows
-              .map(
-                (t) => `<tr>
-              <td class="token">${t.token}</td>
-              <td>${t.label || "—"}</td>
-              <td>${fmt(t.expiresAt)}</td>
-              <td><span class="badge ${t.status}">${t.status}</span></td>
-              <td>${
-                t.status === "active"
-                  ? `<button class="secondary" type="button" data-revoke="${t.id}">Revoke</button>`
-                  : ""
-              }</td>
-            </tr>`
-              )
+              .map((t) => {
+                const actions =
+                  t.status === "active"
+                    ? `<button class="secondary" type="button" data-revoke="${t.id}">Revoke</button>`
+                    : `<button class="danger" type="button" data-clear="${t.id}">Clear</button>`;
+                return `<tr>
+                  <td class="token">${t.token}</td>
+                  <td>${t.label || "—"}</td>
+                  <td>${fmt(t.expiresAt)}</td>
+                  <td><span class="badge ${t.status}">${t.status}</span></td>
+                  <td><div class="row-actions">${actions}</div></td>
+                </tr>`;
+              })
               .join("")
-          : `<tr><td colspan="5" style="color:#94a3b8">No tokens yet. Generate one above.</td></tr>`;
+          : `<tr><td colspan="5" style="color:#94a3b8;text-align:center">No tokens yet. Generate one above.</td></tr>`;
       }
 
-      async function testConnection() {
-        $("testConn").disabled = true;
+      async function boot() {
         try {
-          await api("/api/admin/tokens");
-          showStatus("Connection OK — admin secret সঠিক। এখন Generate token চাপুন।", "ok");
+          await ensureSession();
+          await loadMeta();
+          $("loginCard").hidden = true;
+          $("mainPanel").hidden = false;
+          await loadTokens();
+          showStatus("Ready — generate token and share with users.", "ok");
         } catch (e) {
+          $("loginCard").hidden = false;
+          $("mainPanel").hidden = true;
           showStatus(e.message || String(e), "err");
-        } finally {
-          $("testConn").disabled = false;
         }
       }
 
-      $("saveConn").onclick = saveConn;
-      $("testConn").onclick = testConnection;
       $("refresh").onclick = async () => {
         try {
           await loadTokens();
@@ -317,10 +270,21 @@
         }
       };
 
+      $("clearRevoked").onclick = async () => {
+        if (!confirm("Remove all revoked tokens from the list?")) return;
+        try {
+          const data = await api("/admin/api/tokens/revoked/all", { method: "DELETE" });
+          showStatus(`Cleared ${data.removed || 0} revoked token(s).`, "ok");
+          await loadTokens();
+        } catch (e) {
+          showStatus(e.message || String(e), "err");
+        }
+      };
+
       $("generate").onclick = async () => {
         $("generate").disabled = true;
         try {
-          const data = await api("/api/admin/tokens", {
+          const data = await api("/admin/api/tokens", {
             method: "POST",
             body: JSON.stringify({
               label: $("label").value.trim(),
@@ -328,8 +292,8 @@
             })
           });
           $("created").hidden = false;
-          $("created").innerHTML = `<strong>New token (copy now):</strong><br><span class="token">${data.token}</span><br><small>Expires: ${fmt(data.expiresAt)}</small>`;
-          showStatus("Token created successfully! নিচে কপি করে ইউজারকে দিন।", "ok");
+          $("created").innerHTML = `<strong>New token (copy now)</strong><br><span class="token">${data.token}</span><br><small>Expires: ${fmt(data.expiresAt)}</small>`;
+          showStatus("Token created — share with user.", "ok");
           await loadTokens();
         } catch (e) {
           showStatus(e.message || String(e), "err");
@@ -339,21 +303,32 @@
       };
 
       $("rows").addEventListener("click", async (e) => {
-        const id = e.target?.dataset?.revoke;
-        if (!id) return;
-        if (!confirm("Revoke this token? Users will be logged out on next check.")) return;
-        try {
-          await api(`/api/admin/tokens/${id}`, { method: "DELETE" });
-          showStatus("Token revoked.", "ok");
-          await loadTokens();
-        } catch (e) {
-          showStatus(e.message || String(e), "err");
+        const revokeId = e.target?.dataset?.revoke;
+        const clearId = e.target?.dataset?.clear;
+        if (revokeId) {
+          if (!confirm("Revoke this token?")) return;
+          try {
+            await api(`/admin/api/tokens/${revokeId}`, { method: "DELETE" });
+            showStatus("Token revoked.", "ok");
+            await loadTokens();
+          } catch (err) {
+            showStatus(err.message || String(err), "err");
+          }
+          return;
+        }
+        if (clearId) {
+          if (!confirm("Remove this token from the list?")) return;
+          try {
+            await api(`/admin/api/tokens/${clearId}/remove`, { method: "DELETE" });
+            showStatus("Token cleared.", "ok");
+            await loadTokens();
+          } catch (err) {
+            showStatus(err.message || String(err), "err");
+          }
         }
       });
 
-      loadTokens()
-        .then(() => showStatus("Ready. Admin secret দিয়ে Test connection চাপুন।", "ok"))
-        .catch((e) => showStatus(e.message || String(e), "err"));
+      boot();
     </script>
   </body>
 </html>
