@@ -37,13 +37,12 @@ function sanitizeToken(raw) {
     .replace(/^["']|["']$/g, "");
 }
 
-function sendBg(message, timeoutMs = 50000) {
+function sendBg(message, timeoutMs = 8000) {
   return Promise.race([
     chrome.runtime.sendMessage(message),
     new Promise((_, reject) =>
       setTimeout(() => {
-        const err = new Error("Extension timeout — reload extension and try again.");
-        reject(err);
+        reject(new Error("Extension busy — close and reopen popup, then try again."));
       }, timeoutMs)
     )
   ]);
@@ -54,6 +53,25 @@ async function wakeServer(apiUrl) {
     signal: AbortSignal.timeout(60000)
   });
   if (!res.ok) throw new Error("License server not ready");
+}
+
+async function activateOnServer(apiUrl, token) {
+  const res = await fetch(`${apiUrl}/api/auth/activate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+    signal: AbortSignal.timeout(30000)
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    return { valid: false, reason: data.reason || data.error || "invalid" };
+  }
+  return {
+    valid: true,
+    expiresAt: data.expiresAt,
+    daysLeft: data.daysLeft,
+    label: data.label || ""
+  };
 }
 
 function normalizeApiUrl(raw) {
@@ -123,12 +141,6 @@ async function load() {
     apiUrl = DEFAULT_API_URL;
   }
   $("apiUrl").value = apiUrl;
-
-  try {
-    await chrome.runtime.sendMessage({ type: "REFRESH_LICENSE" });
-  } catch {
-    // Service worker may be waking up.
-  }
   await refreshLicenseUi();
   const s = await chrome.storage.sync.get(null);
   $("autoLike").checked = !!s.autoLike;
@@ -253,31 +265,28 @@ async function activateToken() {
     setStatus("Waking server… first time may take up to 60 seconds.", "ok");
     await wakeServer(apiUrl);
 
-    const result = await sendBg({
-      type: "ACTIVATE_LICENSE",
-      token,
-      apiUrl
-    });
-
-    if (!result) {
-      setStatus("No response from extension. Reload extension and try again.", "bad");
-      return;
-    }
+    setStatus("Verifying token…", "ok");
+    const result = await activateOnServer(apiUrl, token);
 
     if (!result.valid) {
       const msg =
         result.reason === "expired"
           ? "Token expired. Ask admin for a new one."
-          : result.reason === "offline"
-            ? "Cannot reach server. Check internet and try again."
-          : result.reason === "timeout"
-            ? "Server too slow. Wait 1 minute and try again."
           : result.reason === "invalid"
-              ? "Invalid token. Render restart হলে পুরনো token কাজ করে না — Admin থেকে নতুন token নিন।"
-              : result.reason || "Connection failed.";
+            ? "Invalid token. Admin panel থেকে নতুন token generate করুন।"
+            : result.reason || "Connection failed.";
       setStatus(msg, "bad");
       return;
     }
+
+    await sendBg({
+      type: "SAVE_LICENSE",
+      apiUrl,
+      token,
+      expiresAt: result.expiresAt,
+      daysLeft: result.daysLeft,
+      label: result.label
+    });
 
     await refreshLicenseUi();
     setStatus(`Connected · valid until ${fmtDate(result.expiresAt)}`, "ok");
