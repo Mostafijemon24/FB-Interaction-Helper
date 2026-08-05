@@ -21,7 +21,12 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 app.use(cors());
 app.use(express.json());
-app.use("/admin", express.static(path.join(__dirname, "public")));
+// Serve the admin panel at /admin/
+app.get("/admin", (_req, res) => res.redirect("/admin/"));
+app.use(
+  "/admin",
+  express.static(path.join(__dirname, "public", "admin"))
+);
 
 function requireAdmin(req, res, next) {
   const secret = req.headers["x-admin-secret"];
