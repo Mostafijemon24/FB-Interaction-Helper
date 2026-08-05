@@ -285,6 +285,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === "SAVE_LICENSE") {
+    (async () => {
+      if (message.apiUrl) await setApiUrl(message.apiUrl);
+      await saveLicense({
+        token: String(message.token || "").trim(),
+        expiresAt: message.expiresAt,
+        daysLeft: message.daysLeft,
+        label: message.label || "",
+        activatedAt: Date.now()
+      });
+      sendResponse({ ok: true });
+    })();
+    return true;
+  }
+
   if (message?.type === "LOGOUT_LICENSE") {
     logoutLicense().then(() => sendResponse({ ok: true }));
     return true;
