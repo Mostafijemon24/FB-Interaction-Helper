@@ -1,10 +1,7 @@
 /**
- * Service worker: settings sync + keep-alive (session / presence heuristics).
- *
- * Note: Facebook presence ("Active now") is driven by their own realtime
- * channels. A refresh cannot guarantee Online forever — it only reduces
- * idle timeouts / session drops and keeps a FB tab warm.
+ * Service worker: license gate + settings + keep-alive.
  */
+importScripts("config.js");
 
 const DEFAULTS = {
   autoLike: false,
@@ -23,27 +20,158 @@ const DEFAULTS = {
   keepAliveMinutes: 8
 };
 
-chrome.runtime.onInstalled.addListener(async () => {
-  const current = await chrome.storage.sync.get(null);
-  await chrome.storage.sync.set({ ...DEFAULTS, ...current });
-  await syncKeepAliveAlarm();
-});
+const LICENSE_KEY = "license";
+const API_URL_KEY = "licenseApiUrl";
 
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== "sync") return;
-  if (changes.keepOnline || changes.keepAliveMinutes) {
-    syncKeepAliveAlarm();
+async function getApiUrl() {
+  const data = await chrome.storage.local.get(API_URL_KEY);
+  const url = String(data[API_URL_KEY] || DEFAULT_LICENSE_API_URL).trim().replace(/\/$/, "");
+  return url || DEFAULT_LICENSE_API_URL;
+}
+
+async function setApiUrl(url) {
+  const clean = String(url || "").trim().replace(/\/$/, "");
+  await chrome.storage.local.set({ [API_URL_KEY]: clean || DEFAULT_LICENSE_API_URL });
+  return getApiUrl();
+}
+
+async function getStoredLicense() {
+  const data = await chrome.storage.local.get(LICENSE_KEY);
+  return data[LICENSE_KEY] || null;
+}
+
+async function saveLicense(license) {
+  await chrome.storage.local.set({ [LICENSE_KEY]: license });
+}
+
+async function clearLicense() {
+  await chrome.storage.local.remove(LICENSE_KEY);
+}
+
+function isExpiredLocally(license) {
+  return !license?.expiresAt || Date.now() >= license.expiresAt;
+}
+
+async function disableAutomation() {
+  await chrome.storage.sync.set({
+    autoLike: false,
+    autoComment: false,
+    autoScroll: false,
+    keepOnline: false
+  });
+  await chrome.alarms.clear("fb-keep-alive");
+  const tabs = await chrome.tabs.query({
+    url: [
+      "https://www.facebook.com/*",
+      "https://web.facebook.com/*",
+      "https://m.facebook.com/*"
+    ]
+  });
+  await Promise.all(
+    tabs.map((tab) =>
+      chrome.tabs.sendMessage(tab.id, { type: "LICENSE_REVOKED" }).catch(() => {})
+    )
+  );
+}
+
+async function apiRequest(path, body) {
+  const base = await getApiUrl();
+  let res;
+  try {
+    res = await fetch(`${base}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body)
+    });
+  } catch {
+    const err = new Error("Cannot reach license server");
+    err.code = "offline";
+    throw err;
   }
-});
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.reason || data.error || "License request failed");
+    err.code = data.reason || "invalid";
+    throw err;
+  }
+  return data;
+}
+
+async function activateToken(token) {
+  const data = await apiRequest("/api/auth/activate", { token });
+  const license = {
+    token,
+    expiresAt: data.expiresAt,
+    daysLeft: data.daysLeft,
+    label: data.label || "",
+    activatedAt: Date.now()
+  };
+  await saveLicense(license);
+  return license;
+}
+
+async function validateStoredLicense({ forceRemote = false } = {}) {
+  const license = await getStoredLicense();
+  if (!license?.token) {
+    return { valid: false, reason: "missing" };
+  }
+
+  if (isExpiredLocally(license)) {
+    await clearLicense();
+    await disableAutomation();
+    return { valid: false, reason: "expired", expiresAt: license.expiresAt };
+  }
+
+  if (!forceRemote) {
+    return {
+      valid: true,
+      expiresAt: license.expiresAt,
+      daysLeft: Math.ceil((license.expiresAt - Date.now()) / (24 * 60 * 60 * 1000)),
+      label: license.label || ""
+    };
+  }
+
+  try {
+    const data = await apiRequest("/api/auth/validate", { token: license.token });
+    const updated = {
+      ...license,
+      expiresAt: data.expiresAt,
+      daysLeft: data.daysLeft,
+      label: data.label || license.label
+    };
+    await saveLicense(updated);
+    return {
+      valid: true,
+      expiresAt: updated.expiresAt,
+      daysLeft: updated.daysLeft,
+      label: updated.label
+    };
+  } catch (err) {
+    await clearLicense();
+    await disableAutomation();
+    return { valid: false, reason: err.code || "invalid" };
+  }
+}
+
+async function logoutLicense() {
+  await clearLicense();
+  await disableAutomation();
+  return { ok: true };
+}
 
 async function syncKeepAliveAlarm() {
+  const license = await validateStoredLicense();
+  if (!license.valid) {
+    await chrome.alarms.clear("fb-keep-alive");
+    return;
+  }
+
   const { keepOnline, keepAliveMinutes } = await chrome.storage.sync.get([
     "keepOnline",
     "keepAliveMinutes"
   ]);
 
   await chrome.alarms.clear("fb-keep-alive");
-
   if (!keepOnline) return;
 
   const period = Math.max(1, Number(keepAliveMinutes) || DEFAULTS.keepAliveMinutes);
@@ -53,8 +181,31 @@ async function syncKeepAliveAlarm() {
   });
 }
 
+chrome.runtime.onInstalled.addListener(async () => {
+  const current = await chrome.storage.sync.get(null);
+  await chrome.storage.sync.set({ ...DEFAULTS, ...current });
+  await validateStoredLicense({ forceRemote: true });
+  await syncKeepAliveAlarm();
+  chrome.alarms.create("fb-license-check", { periodInMinutes: 60 });
+});
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== "sync") return;
+  if (changes.keepOnline || changes.keepAliveMinutes) {
+    syncKeepAliveAlarm();
+  }
+});
+
 chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === "fb-license-check") {
+    await validateStoredLicense({ forceRemote: true });
+    return;
+  }
+
   if (alarm.name !== "fb-keep-alive") return;
+
+  const license = await validateStoredLicense();
+  if (!license.valid) return;
 
   const { keepOnline } = await chrome.storage.sync.get("keepOnline");
   if (!keepOnline) return;
@@ -68,7 +219,6 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   });
 
   if (tabs.length === 0) {
-    // Open a lightweight surface so a session cookie stays warm.
     await chrome.tabs.create({
       url: "https://www.facebook.com/me",
       active: false
@@ -76,8 +226,6 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     return;
   }
 
-  // Soft keep-alive: ask content script to poke presence without a full reload.
-  // Fall back to reload if the tab has no content script response.
   for (const tab of tabs.slice(0, 2)) {
     try {
       await chrome.tabs.sendMessage(tab.id, { type: "KEEP_ALIVE_TICK" });
@@ -85,7 +233,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
       try {
         await chrome.tabs.reload(tab.id);
       } catch {
-        // Tab may have been closed.
+        // Tab closed.
       }
     }
   }
@@ -93,8 +241,55 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type === "GET_SETTINGS") {
-    chrome.storage.sync.get(null).then(sendResponse);
+    validateStoredLicense().then(async (license) => {
+      const settings = await chrome.storage.sync.get(null);
+      sendResponse({ ...settings, license });
+    });
     return true;
   }
+
+  if (message?.type === "CHECK_LICENSE") {
+    validateStoredLicense().then(sendResponse);
+    return true;
+  }
+
+  if (message?.type === "ACTIVATE_LICENSE") {
+    (async () => {
+      if (message.apiUrl) await setApiUrl(message.apiUrl);
+      try {
+        const license = await activateToken(String(message.token || "").trim());
+        sendResponse({
+          valid: true,
+          expiresAt: license.expiresAt,
+          daysLeft: license.daysLeft,
+          label: license.label
+        });
+      } catch (err) {
+        sendResponse({ valid: false, reason: err.code || err.message });
+      }
+    })();
+    return true;
+  }
+
+  if (message?.type === "LOGOUT_LICENSE") {
+    logoutLicense().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (message?.type === "REFRESH_LICENSE") {
+    validateStoredLicense({ forceRemote: true }).then(sendResponse);
+    return true;
+  }
+
+  if (message?.type === "GET_API_URL") {
+    getApiUrl().then((apiUrl) => sendResponse({ apiUrl }));
+    return true;
+  }
+
+  if (message?.type === "SET_API_URL") {
+    setApiUrl(message.apiUrl).then((apiUrl) => sendResponse({ apiUrl }));
+    return true;
+  }
+
   return false;
 });

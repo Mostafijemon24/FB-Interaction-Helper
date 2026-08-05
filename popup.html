@@ -21,6 +21,34 @@
         </p>
       </header>
 
+      <section id="authCard" class="card auth-card">
+        <div class="card-head">
+          <h2>License</h2>
+          <span id="licenseBadge" class="badge warn">Locked</span>
+        </div>
+        <p id="licenseInfo" class="license-info">
+          Enter your 30-day API token to unlock automation.
+        </p>
+        <label class="field">
+          <span>License server URL</span>
+          <input
+            type="url"
+            id="apiUrl"
+            placeholder="https://your-app.onrender.com"
+            autocomplete="off"
+          />
+        </label>
+        <label class="field">
+          <span>API token</span>
+          <input type="text" id="apiToken" placeholder="fbh_..." autocomplete="off" />
+        </label>
+        <div class="actions auth-actions">
+          <button type="button" id="activate" class="btn primary">Connect</button>
+          <button type="button" id="logout" class="btn ghost" hidden>Disconnect</button>
+        </div>
+      </section>
+
+      <div id="appPanel" hidden>
       <section class="card">
         <div class="card-head">
           <h2>Automation</h2>
@@ -134,6 +162,7 @@
           >github.com/mostafijemon24</a
         >
       </footer>
+      </div>
     </main>
     <script src="popup.js"></script>
   </body>

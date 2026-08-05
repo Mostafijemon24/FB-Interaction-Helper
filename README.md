@@ -5,6 +5,32 @@ Educational Chrome extension that demonstrates:
 1. **Auto-Like** — finds Like controls via accessible names / roles and clicks them
 2. **Auto-Comment** — fills comment composers and submits with Enter (with button fallback)
 3. **Keep Online** — alarm-driven soft activity / refresh to keep a Facebook tab warm
+4. **30-day API license** — users must connect with an admin-issued token
+
+## License system (30-day tokens)
+
+The extension is **locked** until a valid API token is connected.
+
+### Admin flow
+
+```bash
+cd server
+cp .env.example .env   # set ADMIN_SECRET
+npm install
+npm start
+```
+
+Open `http://localhost:3847/admin/` → generate a token → share `fbh_...` with the user.
+
+### User flow
+
+1. Open the extension popup
+2. Paste the token → **Connect**
+3. Automation unlocks until expiry (30 days)
+4. After expiry or revoke → auto logout, features stop until a new token is added
+
+See `server/README.md` for API details.  
+**Cloud deploy (no Terminal):** see [`CLOUD_DEPLOY.md`](CLOUD_DEPLOY.md) — Render free plan.
 
 ## Important warnings
 
@@ -20,16 +46,18 @@ Educational Chrome extension that demonstrates:
 3. Click **Load unpacked**
 4. Select this folder (`Chrome`)
 5. Open [facebook.com](https://www.facebook.com) and log in
-6. Click the extension icon → configure → **Save**
+6. Click the extension icon → **Connect** with your API token → configure → **Save**
 
 ## Files
 
 | File | Role |
 |------|------|
 | `manifest.json` | MV3 permissions, content script, service worker, popup |
-| `background.js` | Settings defaults, `chrome.alarms` keep-alive |
+| `config.js` | License API base URL |
+| `background.js` | License gate, settings, keep-alive alarms |
 | `content.js` | Like / comment DOM logic + human-like delays |
-| `popup.html` / `popup.js` / `popup.css` | UI for toggles and delay ranges |
+| `popup.html` / `popup.js` / `popup.css` | UI for license + toggles |
+| `server/` | Admin token API + admin panel |
 
 ## Dynamic class names
 
