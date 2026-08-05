@@ -348,6 +348,8 @@ async function shareLicense() {
     setStatus("Could not share. Copy URL and token manually.", "bad");
   }
 }
+
+async function logout() {
   await clearLocalLicense();
   await refreshLicenseUi();
   setStatus("Disconnected. Extension is locked.", "bad");
