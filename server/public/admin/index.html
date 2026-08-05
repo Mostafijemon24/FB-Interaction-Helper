@@ -25,6 +25,15 @@
       .wrap { max-width: 920px; margin: 0 auto; }
       h1 { margin: 0 0 6px; }
       .sub { color: var(--muted); margin-bottom: 20px; }
+      .hint {
+        margin: 0 0 14px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        background: rgba(20, 184, 166, 0.1);
+        border: 1px solid rgba(20, 184, 166, 0.25);
+        color: #99f6e4;
+        font-size: 12px;
+      }
       .card {
         background: rgba(30, 41, 59, 0.92);
         border: 1px solid rgba(255,255,255,0.08);
@@ -58,6 +67,7 @@
         color: var(--ink);
         border: 1px solid rgba(255,255,255,0.15);
       }
+      button:disabled { opacity: 0.6; cursor: wait; }
       table { width: 100%; border-collapse: collapse; font-size: 12px; }
       th, td { padding: 10px 8px; border-bottom: 1px solid rgba(255,255,255,0.08); text-align: left; }
       th { color: var(--muted); font-weight: 600; }
@@ -72,7 +82,25 @@
         background: rgba(20,184,166,0.12);
         border: 1px dashed rgba(20,184,166,0.45);
       }
-      .actions { display: flex; gap: 8px; margin-top: 12px; }
+      .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+      .status {
+        margin: 0 0 14px;
+        padding: 10px 12px;
+        border-radius: 10px;
+        font-size: 13px;
+        display: none;
+      }
+      .status.show { display: block; }
+      .status.ok {
+        background: rgba(20,184,166,0.15);
+        border: 1px solid rgba(20,184,166,0.35);
+        color: #99f6e4;
+      }
+      .status.err {
+        background: rgba(248,113,113,0.12);
+        border: 1px solid rgba(248,113,113,0.35);
+        color: #fecaca;
+      }
     </style>
   </head>
   <body>
@@ -80,17 +108,28 @@
       <h1>FB Helper Admin</h1>
       <p class="sub">Generate 30-day API tokens for extension users</p>
 
+      <p class="hint">
+        <strong>Admin secret কোথায়?</strong> Render Dashboard → আপনার Web Service →
+        <strong>Environment</strong> → <code>ADMIN_SECRET</code> এর Value কপি করে নিচে পেস্ট করুন।
+        (Alert-এ secret দেখায় না — শুধু error message দেখায়।)
+      </p>
+
+      <div id="status" class="status" role="status"></div>
+
       <section class="card">
         <div class="row">
           <div>
             <label>API base URL</label>
-            <input id="apiUrl" value="http://localhost:3847" />
+            <input id="apiUrl" />
           </div>
           <div>
             <label>Admin secret</label>
-            <input id="adminSecret" type="password" placeholder="ADMIN_SECRET from .env" />
+            <input id="adminSecret" type="password" placeholder="Render ADMIN_SECRET value" />
           </div>
           <button id="saveConn" class="secondary">Save</button>
+        </div>
+        <div class="actions">
+          <button id="testConn" class="secondary" type="button">Test connection</button>
         </div>
       </section>
 
@@ -104,14 +143,14 @@
             <label>Days</label>
             <input id="days" type="number" min="1" max="365" value="30" />
           </div>
-          <button id="generate">Generate token</button>
+          <button id="generate" type="button">Generate token</button>
         </div>
         <div id="created" class="new-token" hidden></div>
       </section>
 
       <section class="card">
         <div class="actions">
-          <button id="refresh" class="secondary">Refresh list</button>
+          <button id="refresh" class="secondary" type="button">Refresh list</button>
         </div>
         <table>
           <thead>
@@ -129,62 +168,132 @@
     </div>
     <script>
       const $ = (id) => document.getElementById(id);
+      const defaultApiUrl =
+        window.location.origin.includes("localhost") ||
+        window.location.origin.includes("127.0.0.1")
+          ? "http://localhost:3847"
+          : window.location.origin;
+
       const saved = JSON.parse(localStorage.getItem("fbh-admin") || "{}");
-      $("apiUrl").value = saved.apiUrl || "http://localhost:3847";
+      $("apiUrl").value = saved.apiUrl || defaultApiUrl;
       $("adminSecret").value = saved.adminSecret || "";
+
+      function showStatus(text, type = "ok") {
+        const el = $("status");
+        el.textContent = text;
+        el.className = `status show ${type === "ok" ? "ok" : "err"}`;
+      }
 
       function saveConn() {
         localStorage.setItem(
           "fbh-admin",
           JSON.stringify({
             apiUrl: $("apiUrl").value.trim(),
-            adminSecret: $("adminSecret").value.trim()
+            adminSecret: $("adminSecret").value
           })
         );
+        showStatus("Settings saved locally.", "ok");
       }
 
       function fmt(ts) {
         return new Date(ts).toLocaleString();
       }
 
+      function getSecret() {
+        return $("adminSecret").value.trim();
+      }
+
       async function api(path, opts = {}) {
         saveConn();
         const base = $("apiUrl").value.trim().replace(/\/$/, "");
-        const res = await fetch(`${base}${path}`, {
-          ...opts,
-          headers: {
-            "Content-Type": "application/json",
-            "X-Admin-Secret": $("adminSecret").value.trim(),
-            ...(opts.headers || {})
+        const secret = getSecret();
+
+        if (!secret) {
+          throw new Error("Admin secret খালি। Render Environment থেকে ADMIN_SECRET পেস্ট করুন।");
+        }
+
+        let res;
+        try {
+          res = await fetch(`${base}${path}`, {
+            ...opts,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Admin-Secret": secret,
+              ...(opts.headers || {})
+            }
+          });
+        } catch {
+          throw new Error(
+            "Server reach করা যাচ্ছে না। API URL ঠিক আছে কিনা দেখুন (Render URL হতে হবে)।"
+          );
+        }
+
+        const text = await res.text();
+        let data = {};
+        try {
+          data = text ? JSON.parse(text) : {};
+        } catch {
+          data = { error: text || res.statusText || "Unknown error" };
+        }
+
+        if (!res.ok) {
+          if (res.status === 401) {
+            throw new Error(
+              "Unauthorized admin — ADMIN_SECRET ভুল। Render → Environment → ADMIN_SECRET এর exact value দিন।"
+            );
           }
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || data.reason || res.statusText);
+          throw new Error(data.error || data.reason || res.statusText || `HTTP ${res.status}`);
+        }
         return data;
       }
 
       async function loadTokens() {
         const data = await api("/api/admin/tokens");
-        $("rows").innerHTML = data.tokens
-          .map(
-            (t) => `<tr>
+        const rows = data.tokens || [];
+        $("rows").innerHTML = rows.length
+          ? rows
+              .map(
+                (t) => `<tr>
               <td class="token">${t.token}</td>
               <td>${t.label || "—"}</td>
               <td>${fmt(t.expiresAt)}</td>
               <td><span class="badge ${t.status}">${t.status}</span></td>
               <td>${
                 t.status === "active"
-                  ? `<button class="secondary" data-revoke="${t.id}">Revoke</button>`
+                  ? `<button class="secondary" type="button" data-revoke="${t.id}">Revoke</button>`
                   : ""
               }</td>
             </tr>`
-          )
-          .join("");
+              )
+              .join("")
+          : `<tr><td colspan="5" style="color:#94a3b8">No tokens yet. Generate one above.</td></tr>`;
+      }
+
+      async function testConnection() {
+        $("testConn").disabled = true;
+        try {
+          await api("/api/admin/tokens");
+          showStatus("Connection OK — admin secret সঠিক। এখন Generate token চাপুন।", "ok");
+        } catch (e) {
+          showStatus(e.message || String(e), "err");
+        } finally {
+          $("testConn").disabled = false;
+        }
       }
 
       $("saveConn").onclick = saveConn;
-      $("refresh").onclick = () => loadTokens().catch(alert);
+      $("testConn").onclick = testConnection;
+      $("refresh").onclick = async () => {
+        try {
+          await loadTokens();
+          showStatus("Token list refreshed.", "ok");
+        } catch (e) {
+          showStatus(e.message || String(e), "err");
+        }
+      };
+
       $("generate").onclick = async () => {
+        $("generate").disabled = true;
         try {
           const data = await api("/api/admin/tokens", {
             method: "POST",
@@ -195,9 +304,12 @@
           });
           $("created").hidden = false;
           $("created").innerHTML = `<strong>New token (copy now):</strong><br><span class="token">${data.token}</span><br><small>Expires: ${fmt(data.expiresAt)}</small>`;
-          loadTokens();
+          showStatus("Token created successfully! নিচে কপি করে ইউজারকে দিন।", "ok");
+          await loadTokens();
         } catch (e) {
-          alert(e.message);
+          showStatus(e.message || String(e), "err");
+        } finally {
+          $("generate").disabled = false;
         }
       };
 
@@ -207,13 +319,16 @@
         if (!confirm("Revoke this token? Users will be logged out on next check.")) return;
         try {
           await api(`/api/admin/tokens/${id}`, { method: "DELETE" });
-          loadTokens();
-        } catch (err) {
-          alert(err.message);
+          showStatus("Token revoked.", "ok");
+          await loadTokens();
+        } catch (e) {
+          showStatus(e.message || String(e), "err");
         }
       });
 
-      loadTokens().catch(() => {});
+      loadTokens()
+        .then(() => showStatus("Ready. Admin secret দিয়ে Test connection চাপুন।", "ok"))
+        .catch((e) => showStatus(e.message || String(e), "err"));
     </script>
   </body>
 </html>
