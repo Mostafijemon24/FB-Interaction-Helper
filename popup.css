@@ -377,28 +377,11 @@ input[type="number"]:focus {
 
 .auth-actions {
   margin-top: 4px;
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.license-row {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 10px;
-}
-
-.field.half {
-  margin-bottom: 0;
-}
-
-.auth-actions .btn.primary,
-.auth-actions .btn.ghost {
-  width: 100%;
 }
 
 .auth-actions .btn.primary {
   grid-column: auto;
+  width: 100%;
 }
 
 #authStatus.status {
