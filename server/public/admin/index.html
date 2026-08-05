@@ -168,6 +168,13 @@
     </div>
     <script>
       const $ = (id) => document.getElementById(id);
+      function normalizeBase(url) {
+        let base = String(url || "").trim().replace(/\/+$/, "");
+        // Common mistake: pasting the admin page URL instead of API root.
+        base = base.replace(/\/admin\/?$/i, "");
+        return base;
+      }
+
       const defaultApiUrl =
         window.location.origin.includes("localhost") ||
         window.location.origin.includes("127.0.0.1")
@@ -175,7 +182,7 @@
           : window.location.origin;
 
       const saved = JSON.parse(localStorage.getItem("fbh-admin") || "{}");
-      $("apiUrl").value = saved.apiUrl || defaultApiUrl;
+      $("apiUrl").value = normalizeBase(saved.apiUrl || defaultApiUrl);
       $("adminSecret").value = saved.adminSecret || "";
 
       function showStatus(text, type = "ok") {
@@ -185,14 +192,16 @@
       }
 
       function saveConn() {
+        const apiUrl = normalizeBase($("apiUrl").value);
+        $("apiUrl").value = apiUrl;
         localStorage.setItem(
           "fbh-admin",
           JSON.stringify({
-            apiUrl: $("apiUrl").value.trim(),
+            apiUrl,
             adminSecret: $("adminSecret").value
           })
         );
-        showStatus("Settings saved locally.", "ok");
+        showStatus(`Saved. API root: ${apiUrl}`, "ok");
       }
 
       function fmt(ts) {
@@ -203,9 +212,25 @@
         return $("adminSecret").value.trim();
       }
 
+      function parseApiError(text, status) {
+        if (text.includes("Cannot POST /api/admin/tokens")) {
+          return "Cannot POST /api/admin/tokens — Render redeploy করুন, এবং API URL শুধু https://fb-interaction-helper.onrender.com রাখুন (/admin নয়)।";
+        }
+        if (text.includes("Cannot GET /api/admin/tokens")) {
+          return "Cannot GET /api/admin/tokens — API URL ভুল বা পুরনো deploy। Render → Manual Deploy চাপুন।";
+        }
+        try {
+          const data = JSON.parse(text);
+          return data.error || data.reason;
+        } catch {
+          return text || `HTTP ${status}`;
+        }
+      }
+
       async function api(path, opts = {}) {
         saveConn();
-        const base = $("apiUrl").value.trim().replace(/\/$/, "");
+        const base = normalizeBase($("apiUrl").value);
+        $("apiUrl").value = base;
         const secret = getSecret();
 
         if (!secret) {
@@ -233,7 +258,7 @@
         try {
           data = text ? JSON.parse(text) : {};
         } catch {
-          data = { error: text || res.statusText || "Unknown error" };
+          data = {};
         }
 
         if (!res.ok) {
@@ -242,7 +267,7 @@
               "Unauthorized admin — ADMIN_SECRET ভুল। Render → Environment → ADMIN_SECRET এর exact value দিন।"
             );
           }
-          throw new Error(data.error || data.reason || res.statusText || `HTTP ${res.status}`);
+          throw new Error(parseApiError(text, res.status));
         }
         return data;
       }
