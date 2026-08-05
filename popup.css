@@ -374,6 +374,16 @@ input[type="number"]:focus {
   margin-top: 10px;
 }
 
+.license-connected {
+  display: flex;
+  justify-content: center;
+  margin-top: 4px;
+}
+
+.disconnect-btn {
+  min-width: 140px;
+}
+
 #authStatus.status:empty {
   display: none;
 }

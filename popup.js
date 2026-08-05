@@ -111,11 +111,11 @@ function setLocked(reason) {
     reason === "expired"
       ? "Plan expired. Enter a new 30-day token to continue."
       : "Enter your 30-day API token to unlock automation.";
+  $("licenseForm").hidden = false;
+  $("licenseConnected").hidden = true;
   $("apiToken").value = "";
   $("apiToken").disabled = false;
   if ($("apiUrl")) $("apiUrl").disabled = false;
-  $("activate").hidden = false;
-  $("logout").hidden = true;
 }
 
 function setActive(license) {
@@ -126,11 +126,8 @@ function setActive(license) {
   $("licenseInfo").textContent = `Active until ${fmtDate(license.expiresAt)}${
     license.label ? ` · ${license.label}` : ""
   }`;
-  $("apiToken").value = "••••••••••••••••";
-  $("apiToken").disabled = true;
-  if ($("apiUrl")) $("apiUrl").disabled = true;
-  $("activate").hidden = true;
-  $("logout").hidden = false;
+  $("licenseForm").hidden = true;
+  $("licenseConnected").hidden = false;
 }
 
 async function refreshLicenseUi() {
