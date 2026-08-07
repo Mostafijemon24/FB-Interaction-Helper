@@ -13,3 +13,9 @@ services:
         value: "30"
       - key: NODE_VERSION
         value: "20"
+      # Free Redis so tokens survive Render restarts (set in Dashboard if blank):
+      # https://console.upstash.com → Redis → REST API
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false

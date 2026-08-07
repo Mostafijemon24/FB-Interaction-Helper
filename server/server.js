@@ -8,8 +8,10 @@ import {
   clearRevokedTokens,
   createToken,
   deleteToken,
+  importTokens,
   listTokens,
   revokeToken,
+  storageInfo,
   touchToken,
   validateToken
 } from "./storage.js";
@@ -24,9 +26,10 @@ const APP_NAME = process.env.APP_NAME || "FB Helper Admin";
 const APP_SUBTITLE =
   process.env.APP_SUBTITLE || `Generate ${TOKEN_DAYS}-day API tokens for extension users`;
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ADMIN_COOKIE_DAYS = Math.max(TOKEN_DAYS, 30);
 
 app.use(cors({ origin: true, credentials: true }));
-app.use(express.json());
+app.use(express.json({ limit: "2mb" }));
 
 function parseCookies(req) {
   const header = req.headers.cookie || "";
@@ -48,10 +51,10 @@ function adminSessionValue() {
 }
 
 function setAdminCookie(res) {
-  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  const secure = process.env.NODE_ENV === "production" || process.env.RENDER ? "; Secure" : "";
   res.setHeader(
     "Set-Cookie",
-    `fbh_admin=${adminSessionValue()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 24 * 3600}${secure}`
+    `fbh_admin=${adminSessionValue()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${ADMIN_COOKIE_DAYS * 24 * 3600}${secure}`
   );
 }
 
@@ -84,8 +87,9 @@ function requireAdminPanel(req, res, next) {
   });
 }
 
-function serializeTokens() {
-  return listTokens().map((t) => ({
+async function serializeTokens() {
+  const tokens = await listTokens();
+  return tokens.map((t) => ({
     id: t.id,
     token: t.token,
     label: t.label,
@@ -97,13 +101,25 @@ function serializeTokens() {
   }));
 }
 
+function asyncHandler(fn) {
+  return (req, res, next) => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+}
+
 const adminIndexPath = path.join(__dirname, "public", "admin", "index.html");
 app.get("/admin", (_req, res) => res.sendFile(adminIndexPath));
 app.get("/admin/", (_req, res) => res.sendFile(adminIndexPath));
 app.use("/admin", express.static(path.join(__dirname, "public", "admin")));
 
 app.get("/api/health", (_req, res) => {
-  res.json({ ok: true, tokenDays: TOKEN_DAYS, appName: APP_NAME });
+  const store = storageInfo();
+  res.json({
+    ok: true,
+    tokenDays: TOKEN_DAYS,
+    appName: APP_NAME,
+    storage: store
+  });
 });
 
 app.post("/admin/api/session", (req, res) => {
@@ -113,108 +129,168 @@ app.post("/admin/api/session", (req, res) => {
   return res.status(401).json({ error: "Invalid admin key" });
 });
 
-app.get("/admin/api/meta", requireAdminPanel, (_req, res) => {
-  res.json({
-    appName: APP_NAME,
-    subtitle: APP_SUBTITLE,
-    tokenDays: TOKEN_DAYS
-  });
-});
-
-app.get("/admin/api/tokens", requireAdminPanel, (_req, res) => {
-  res.json({ tokens: serializeTokens() });
-});
-
-app.post("/admin/api/tokens", requireAdminPanel, (req, res) => {
-  const label = String(req.body?.label || "").trim();
-  const days = Math.max(1, Number(req.body?.days) || TOKEN_DAYS);
-  const entry = createToken({ label, days });
-  res.json({
-    id: entry.id,
-    token: entry.token,
-    label: entry.label,
-    createdAt: entry.createdAt,
-    expiresAt: entry.expiresAt,
-    days
-  });
-});
-
-app.delete("/admin/api/tokens/:id", requireAdminPanel, (req, res) => {
-  const entry = revokeToken(req.params.id);
-  if (!entry) return res.status(404).json({ error: "Token not found" });
-  res.json({ ok: true, id: entry.id });
-});
-
-app.delete("/admin/api/tokens/:id/remove", requireAdminPanel, (req, res) => {
-  const entry = deleteToken(req.params.id);
-  if (!entry) {
-    return res.status(400).json({
-      error: "Only revoked or expired tokens can be cleared"
+app.get(
+  "/admin/api/meta",
+  requireAdminPanel,
+  asyncHandler(async (_req, res) => {
+    res.json({
+      appName: APP_NAME,
+      subtitle: APP_SUBTITLE,
+      tokenDays: TOKEN_DAYS,
+      storage: storageInfo()
     });
-  }
-  res.json({ ok: true, id: entry.id });
-});
+  })
+);
 
-app.delete("/admin/api/tokens/revoked/all", requireAdminPanel, (_req, res) => {
-  const result = clearRevokedTokens();
-  res.json({ ok: true, removed: result.removed });
-});
+app.get(
+  "/admin/api/tokens",
+  requireAdminPanel,
+  asyncHandler(async (_req, res) => {
+    res.json({ tokens: await serializeTokens(), storage: storageInfo() });
+  })
+);
 
-app.post("/api/admin/tokens", requireAdminHeader, (req, res) => {
-  const label = String(req.body?.label || "").trim();
-  const days = Math.max(1, Number(req.body?.days) || TOKEN_DAYS);
-  const entry = createToken({ label, days });
-  res.json({
-    id: entry.id,
-    token: entry.token,
-    label: entry.label,
-    createdAt: entry.createdAt,
-    expiresAt: entry.expiresAt,
-    days
-  });
-});
+app.post(
+  "/admin/api/tokens",
+  requireAdminPanel,
+  asyncHandler(async (req, res) => {
+    const label = String(req.body?.label || "").trim();
+    const days = Math.max(1, Number(req.body?.days) || TOKEN_DAYS);
+    const entry = await createToken({ label, days });
+    res.json({
+      id: entry.id,
+      token: entry.token,
+      label: entry.label,
+      createdAt: entry.createdAt,
+      expiresAt: entry.expiresAt,
+      days
+    });
+  })
+);
 
-app.get("/api/admin/tokens", requireAdminHeader, (_req, res) => {
-  res.json({ tokens: serializeTokens() });
-});
+app.post(
+  "/admin/api/tokens/import",
+  requireAdminPanel,
+  asyncHandler(async (req, res) => {
+    const tokens = Array.isArray(req.body?.tokens) ? req.body.tokens : [];
+    const result = await importTokens(tokens);
+    res.json(result);
+  })
+);
 
-app.delete("/api/admin/tokens/:id", requireAdminHeader, (req, res) => {
-  const entry = revokeToken(req.params.id);
-  if (!entry) return res.status(404).json({ error: "Token not found" });
-  res.json({ ok: true, id: entry.id });
-});
+app.delete(
+  "/admin/api/tokens/:id",
+  requireAdminPanel,
+  asyncHandler(async (req, res) => {
+    const entry = await revokeToken(req.params.id);
+    if (!entry) return res.status(404).json({ error: "Token not found" });
+    res.json({ ok: true, id: entry.id });
+  })
+);
 
-app.post("/api/auth/activate", (req, res) => {
-  const token = String(req.body?.token || "").trim();
-  const result = validateToken(token);
-  if (!result.valid) {
-    return res.status(401).json(result);
-  }
-  touchToken(token);
-  res.json({
-    valid: true,
-    expiresAt: result.expiresAt,
-    daysLeft: result.daysLeft,
-    label: result.label
-  });
-});
+app.delete(
+  "/admin/api/tokens/:id/remove",
+  requireAdminPanel,
+  asyncHandler(async (req, res) => {
+    const entry = await deleteToken(req.params.id);
+    if (!entry) {
+      return res.status(400).json({
+        error: "Only revoked or expired tokens can be cleared"
+      });
+    }
+    res.json({ ok: true, id: entry.id });
+  })
+);
 
-app.post("/api/auth/validate", (req, res) => {
-  const token = String(req.body?.token || "").trim();
-  const result = validateToken(token);
-  if (!result.valid) {
-    return res.status(401).json(result);
-  }
-  touchToken(token);
-  res.json({
-    valid: true,
-    expiresAt: result.expiresAt,
-    daysLeft: result.daysLeft,
-    label: result.label
-  });
+app.delete(
+  "/admin/api/tokens/revoked/all",
+  requireAdminPanel,
+  asyncHandler(async (_req, res) => {
+    const result = await clearRevokedTokens();
+    res.json({ ok: true, removed: result.removed });
+  })
+);
+
+app.post(
+  "/api/admin/tokens",
+  requireAdminHeader,
+  asyncHandler(async (req, res) => {
+    const label = String(req.body?.label || "").trim();
+    const days = Math.max(1, Number(req.body?.days) || TOKEN_DAYS);
+    const entry = await createToken({ label, days });
+    res.json({
+      id: entry.id,
+      token: entry.token,
+      label: entry.label,
+      createdAt: entry.createdAt,
+      expiresAt: entry.expiresAt,
+      days
+    });
+  })
+);
+
+app.get(
+  "/api/admin/tokens",
+  requireAdminHeader,
+  asyncHandler(async (_req, res) => {
+    res.json({ tokens: await serializeTokens(), storage: storageInfo() });
+  })
+);
+
+app.delete(
+  "/api/admin/tokens/:id",
+  requireAdminHeader,
+  asyncHandler(async (req, res) => {
+    const entry = await revokeToken(req.params.id);
+    if (!entry) return res.status(404).json({ error: "Token not found" });
+    res.json({ ok: true, id: entry.id });
+  })
+);
+
+app.post(
+  "/api/auth/activate",
+  asyncHandler(async (req, res) => {
+    const token = String(req.body?.token || "").trim();
+    const result = await validateToken(token);
+    if (!result.valid) {
+      return res.status(401).json(result);
+    }
+    await touchToken(token);
+    res.json({
+      valid: true,
+      expiresAt: result.expiresAt,
+      daysLeft: result.daysLeft,
+      label: result.label
+    });
+  })
+);
+
+app.post(
+  "/api/auth/validate",
+  asyncHandler(async (req, res) => {
+    const token = String(req.body?.token || "").trim();
+    const result = await validateToken(token);
+    if (!result.valid) {
+      return res.status(401).json(result);
+    }
+    await touchToken(token);
+    res.json({
+      valid: true,
+      expiresAt: result.expiresAt,
+      daysLeft: result.daysLeft,
+      label: result.label
+    });
+  })
+);
+
+app.use((err, _req, res, _next) => {
+  console.error("[server]", err);
+  res.status(500).json({ error: err?.message || "Server error" });
 });
 
 app.listen(PORT, () => {
+  const store = storageInfo();
   console.log(`License API running on http://localhost:${PORT}`);
   console.log(`Admin panel: http://localhost:${PORT}/admin/?key=YOUR_ADMIN_SECRET`);
+  console.log(`Token storage: ${store.backend} (${store.durable ? "durable" : "ephemeral file — set Upstash for Render free"})`);
 });
