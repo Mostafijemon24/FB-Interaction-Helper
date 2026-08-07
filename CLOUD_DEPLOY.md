@@ -32,11 +32,14 @@ Deploy করলে Terminal লাগবে না। Admin শুধু ব্
 | Key | Value |
 |-----|--------|
 | `ADMIN_SECRET` | নিজের শক্ত পাসওয়ার্ড (যেমন `MyAdminKey2026!`) |
+| `TOKEN_SECRET` | আলাদা স্থায়ী সিক্রেট (একবার সেট করে আর বদলাবেন না) |
 | `TOKEN_DAYS` | `30` |
 | `APP_NAME` | `FB Helper Admin` (optional) |
 | `APP_SUBTITLE` | `Generate 30-day API tokens for extension users` (optional) |
 | `UPSTASH_REDIS_REST_URL` | Upstash Redis REST URL (নিচে ধাপ ৪ব) |
 | `UPSTASH_REDIS_REST_TOKEN` | Upstash Redis REST token |
+
+`TOKEN_SECRET` একবার সেট করুন এবং স্থায়ী রাখুন। `ADMIN_SECRET` বদলালেও টোকেন সিগনেচার ভাঙবে না।
 
 → **Create Web Service**
 

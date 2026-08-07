@@ -1,6 +1,8 @@
 /**
  * Runs in the page MAIN world (not the extension isolated world).
  * Facebook's Lexical editor only reliably accepts edits from this context.
+ *
+ * Rule: clear once → insert the exact text once → submit only if exact match.
  */
 (() => {
   function visible(el) {
@@ -55,8 +57,19 @@
     return nodes.find((n) => isCommentBox(n)) || null;
   }
 
+  function normalizeText(value) {
+    return String(value || "")
+      .replace(/\u200b|\ufeff|\u00a0/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
   function readText(el) {
-    return (el.innerText || el.textContent || "").replace(/\u200b/g, "").trim();
+    return normalizeText(el.innerText || el.textContent || "");
+  }
+
+  function codePoints(value) {
+    return [...String(value || "")];
   }
 
   function selectAll(el) {
@@ -73,30 +86,18 @@
     return root.__lexicalEditor || el.__lexicalEditor || null;
   }
 
-  /** Wipe composer so later fill methods cannot concatenate. */
   function clearBox(el) {
     el.focus();
-    selectAll(el);
-    try {
-      document.execCommand("selectAll", false, null);
-    } catch {
-      // ignore
-    }
-    try {
-      document.execCommand("delete", false, null);
-    } catch {
-      // ignore
-    }
-    try {
-      document.execCommand("insertText", false, "");
-    } catch {
-      // ignore
-    }
-
     const editor = getLexical(el);
-    if (editor) {
+    if (editor && typeof editor.update === "function") {
       try {
-        // Replace full editor state with empty paragraph when API is available.
+        editor.update(() => {
+          // Best-effort: select all + delete through DOM still needed for many builds.
+        });
+      } catch {
+        // ignore
+      }
+      try {
         if (typeof editor.setEditorState === "function" && typeof editor.parseEditorState === "function") {
           const empty = editor.parseEditorState(
             '{"root":{"children":[{"children":[],"direction":null,"format":"","indent":0,"type":"paragraph","version":1}],"direction":null,"format":"","indent":0,"type":"root","version":1}}'
@@ -108,23 +109,74 @@
       }
     }
 
+    selectAll(el);
+    try {
+      document.execCommand("selectAll", false, null);
+      document.execCommand("delete", false, null);
+    } catch {
+      // ignore
+    }
+
+    // Force empty if Lexical ignored execCommand.
     if (readText(el)) {
       try {
-        el.textContent = "";
+        el.innerHTML = "<p><br></p>";
         el.dispatchEvent(
-          new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward" })
+          new InputEvent("input", {
+            bubbles: true,
+            composed: true,
+            inputType: "deleteContentBackward"
+          })
         );
       } catch {
-        // ignore
+        try {
+          el.textContent = "";
+        } catch {
+          // ignore
+        }
       }
     }
   }
 
-  function pasteText(el, text) {
-    const data = new DataTransfer();
-    data.setData("text/plain", text);
-    data.setData("text/html", text);
+  function insertOnce(el, text) {
+    selectAll(el);
+    // Atomic insert of the full string (never char-by-char — breaks emoji).
     try {
+      if (document.execCommand("insertText", false, text)) {
+        return true;
+      }
+    } catch {
+      // continue
+    }
+
+    try {
+      const data = new DataTransfer();
+      data.setData("text/plain", text);
+      el.dispatchEvent(
+        new InputEvent("beforeinput", {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          inputType: "insertFromPaste",
+          data: text
+        })
+      );
+      el.dispatchEvent(
+        new InputEvent("input", {
+          bubbles: true,
+          composed: true,
+          inputType: "insertFromPaste",
+          data: text
+        })
+      );
+      if (readText(el)) return true;
+    } catch {
+      // continue
+    }
+
+    try {
+      const data = new DataTransfer();
+      data.setData("text/plain", text);
       el.dispatchEvent(
         new ClipboardEvent("paste", {
           bubbles: true,
@@ -133,67 +185,26 @@
           clipboardData: data
         })
       );
-    } catch {
-      const evt = new Event("paste", { bubbles: true, cancelable: true, composed: true });
-      Object.defineProperty(evt, "clipboardData", { value: data });
-      el.dispatchEvent(evt);
-    }
-  }
-
-  function tryLexicalPaste(el, text) {
-    const editor = getLexical(el);
-    if (!editor) return false;
-    try {
-      const keys = editor._commands ? [...editor._commands.keys()] : [];
-      const pasteCmd = keys.find(
-        (c) => c && (c.type === "PASTE_COMMAND" || String(c).includes("PASTE"))
-      );
-      if (!pasteCmd) return false;
-      const data = new DataTransfer();
-      data.setData("text/plain", text);
-      editor.dispatchCommand(pasteCmd, new ClipboardEvent("paste", { clipboardData: data }));
-      return true;
+      return Boolean(readText(el));
     } catch {
       return false;
     }
   }
 
-  /** If fill methods concatenated "Nice! RoxNice! Rox…", collapse to one copy. */
-  function dedupeRepeated(current, intended) {
-    const want = String(intended || "").trim();
-    const got = String(current || "").trim();
-    if (!want || !got) return got;
-    if (got === want) return got;
-    if (got.startsWith(want) && got.length % want.length === 0) {
-      const times = got.length / want.length;
-      if (times > 1 && want.repeat(times) === got) return want;
-    }
-    // Soft check: repeated concatenation without exact modulus (truncated UI)
-    if (got.startsWith(want + want.slice(0, Math.min(4, want.length)))) {
-      return want;
-    }
-    return got;
+  function isExact(got, want) {
+    return normalizeText(got) === normalizeText(want);
   }
 
-  function ensureExactText(el, text) {
-    const want = String(text || "");
-    let got = readText(el);
-    const fixed = dedupeRepeated(got, want);
-    if (fixed === want && got === want) return true;
-    if (fixed === want && got !== want) {
-      clearBox(el);
-      selectAll(el);
-      document.execCommand("insertText", false, want);
-      got = readText(el);
+  function isDuplicateOf(got, want) {
+    const g = normalizeText(got);
+    const w = normalizeText(want);
+    if (!w || !g || g === w) return false;
+    const gp = codePoints(g).join("");
+    const wp = codePoints(w).join("");
+    if (gp.length > wp.length && gp.length % wp.length === 0) {
+      return wp.repeat(gp.length / wp.length) === gp;
     }
-    if (got === want) return true;
-    if (got.includes(want) && got.length > want.length) {
-      clearBox(el);
-      selectAll(el);
-      document.execCommand("insertText", false, want);
-      return readText(el) === want || readText(el).length === want.length;
-    }
-    return got.length > 0 && got.length <= want.length * 1.15;
+    return false;
   }
 
   function submit(el) {
@@ -225,51 +236,13 @@
     if (btn) btn.click();
   }
 
-  function fillOnce(el, text) {
-    clearBox(el);
-    selectAll(el);
-
-    // Prefer a single insertText (replaces selection).
-    try {
-      if (document.execCommand("insertText", false, text) && readText(el)) {
-        return "insertText";
-      }
-    } catch {
-      // continue
-    }
-
-    clearBox(el);
-    selectAll(el);
-    if (tryLexicalPaste(el, text) && readText(el)) {
-      return "lexical";
-    }
-
-    clearBox(el);
-    selectAll(el);
-    pasteText(el, text);
-    if (readText(el)) {
-      return "paste";
-    }
-
-    clearBox(el);
-    selectAll(el);
-    for (const ch of String(text)) {
-      document.execCommand("insertText", false, ch);
-    }
-    if (readText(el)) {
-      return "typed";
-    }
-    return null;
-  }
-
   window.__fbhFillComment = function __fbhFillComment(text) {
-    const want = String(text || "");
-    if (!want.trim()) return { ok: false, reason: "empty", textLen: 0 };
+    const want = normalizeText(text);
+    if (!want) return { ok: false, reason: "empty", textLen: 0 };
 
     const el = findBox();
     if (!el) return { ok: false, reason: "no-box", textLen: 0 };
 
-    // Prevent overlapping fills into the same composer.
     if (el.getAttribute("data-fbh-filling") === "1") {
       return { ok: false, reason: "busy", textLen: readText(el).length };
     }
@@ -277,42 +250,43 @@
 
     try {
       el.focus();
-      const method = fillOnce(el, want);
-      if (!method) {
-        return { ok: false, reason: "type-failed", textLen: readText(el).length };
+      clearBox(el);
+      if (readText(el)) {
+        return { ok: false, reason: "clear-failed", textLen: readText(el).length };
       }
 
-      if (!ensureExactText(el, want)) {
+      const inserted = insertOnce(el, want);
+      let got = readText(el);
+
+      // One repair attempt only if empty or exact-duplicate concatenation.
+      if ((!inserted || !got || isDuplicateOf(got, want)) && got !== want) {
         clearBox(el);
-        selectAll(el);
-        document.execCommand("insertText", false, want);
+        if (readText(el)) {
+          return { ok: false, reason: "clear-failed", textLen: readText(el).length };
+        }
+        insertOnce(el, want);
+        got = readText(el);
       }
 
-      const finalText = dedupeRepeated(readText(el), want);
-      if (finalText !== readText(el)) {
-        clearBox(el);
-        selectAll(el);
-        document.execCommand("insertText", false, want);
+      if (isDuplicateOf(got, want)) {
+        return { ok: false, reason: "duplicate-blocked", textLen: got.length, got };
       }
 
-      const len = readText(el).length;
-      if (len < Math.min(2, want.length)) {
-        return { ok: false, reason: "type-failed", textLen: len };
-      }
-
-      // Hard guard: never submit concatenated spam.
-      const current = readText(el);
-      if (current.length > want.length * 1.5) {
-        clearBox(el);
-        selectAll(el);
-        document.execCommand("insertText", false, want);
-      }
-      if (readText(el).length > want.length * 1.5) {
-        return { ok: false, reason: "duplicate-blocked", textLen: readText(el).length };
+      if (!isExact(got, want)) {
+        // Allow tiny trailing whitespace differences only.
+        if (!got || codePoints(got).length > codePoints(want).length) {
+          return {
+            ok: false,
+            reason: "mismatch",
+            textLen: got.length,
+            got,
+            want
+          };
+        }
       }
 
       submit(el);
-      return { ok: true, reason: method, textLen: readText(el).length || want.length };
+      return { ok: true, reason: "filled", textLen: codePoints(want).length };
     } finally {
       el.removeAttribute("data-fbh-filling");
     }

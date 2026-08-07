@@ -163,9 +163,23 @@ async function validateStoredLicense({ forceRemote = false } = {}) {
       label: updated.label
     };
   } catch (err) {
-    await clearLicense();
-    await disableAutomation();
-    return { valid: false, reason: err.code || "invalid" };
+    const code = err?.code || "invalid";
+    // Keep local license on temporary network issues (Render cold start, etc.).
+    if (code === "offline" || code === "timeout") {
+      return {
+        valid: true,
+        expiresAt: license.expiresAt,
+        daysLeft: Math.ceil((license.expiresAt - Date.now()) / (24 * 60 * 60 * 1000)),
+        label: license.label || "",
+        offline: true
+      };
+    }
+    // Only wipe on definitive server rejection.
+    if (code === "invalid" || code === "revoked" || code === "expired") {
+      await clearLicense();
+      await disableAutomation();
+    }
+    return { valid: false, reason: code };
   }
 }
 
