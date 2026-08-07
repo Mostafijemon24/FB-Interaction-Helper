@@ -1,7 +1,7 @@
 /**
  * Service worker: license gate + settings + keep-alive.
  */
-importScripts("config.js");
+const DEFAULT_LICENSE_API_URL = "https://fb-interaction-helper.onrender.com";
 
 const DEFAULTS = {
   autoLike: false,
@@ -9,14 +9,16 @@ const DEFAULTS = {
   autoScroll: false,
   keepOnline: false,
   commentText: "Nice!",
+  reactions: ["like", "love"],
   likeDelayMs: [8000, 18000],
   commentDelayMs: [10000, 22000],
   actionDelayMs: [10000, 22000],
+  scrollSpeed: 3,
   scrollDelayMs: [2500, 5500],
   scrollAmountPx: [400, 900],
-  scrollsBeforeAction: [2, 5],
-  likeChance: 0.4,
-  commentChance: 0.3,
+  scrollsBeforeAction: [3, 4],
+  likeChance: 1,
+  commentChance: 1,
   keepAliveMinutes: 8
 };
 
@@ -317,6 +319,116 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message?.type === "SET_API_URL") {
     setApiUrl(message.apiUrl).then((apiUrl) => sendResponse({ apiUrl }));
+    return true;
+  }
+
+  if (message?.type === "FILL_COMMENT_MAIN") {
+    (async () => {
+      const tabId = _sender?.tab?.id;
+      if (!tabId) {
+        sendResponse({ ok: false, reason: "no-tab" });
+        return;
+      }
+      const text = String(message.text || "");
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          files: ["page-comment.js"]
+        });
+        const [{ result } = {}] = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          func: (value) => {
+            try {
+              return window.__fbhFillComment
+                ? window.__fbhFillComment(value)
+                : { ok: false, reason: "bridge-missing" };
+            } catch (err) {
+              return { ok: false, reason: String(err?.message || err) };
+            }
+          },
+          args: [text]
+        });
+        sendResponse(result || { ok: false, reason: "no-result" });
+      } catch (err) {
+        sendResponse({ ok: false, reason: String(err?.message || err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message?.type === "FIND_CLICK_MAIN") {
+    (async () => {
+      const tabId = _sender?.tab?.id;
+      if (!tabId) {
+        sendResponse({ ok: false, reason: "no-tab" });
+        return;
+      }
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          files: ["page-actions.js"]
+        });
+        const action = String(message.action || "like");
+        const reaction = String(message.reaction || "like");
+        const [{ result } = {}] = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          func: (actionName, reactionName) => {
+            try {
+              if (actionName === "comment") {
+                return window.__fbhFindClick
+                  ? window.__fbhFindClick("comment")
+                  : { ok: false, reason: "bridge-missing" };
+              }
+              return window.__fbhReact
+                ? window.__fbhReact(reactionName)
+                : { ok: false, reason: "bridge-missing" };
+            } catch (err) {
+              return { ok: false, reason: String(err?.message || err) };
+            }
+          },
+          args: [action, reaction]
+        });
+        sendResponse(result || { ok: false, reason: "no-result" });
+      } catch (err) {
+        sendResponse({ ok: false, reason: String(err?.message || err) });
+      }
+    })();
+    return true;
+  }
+
+  if (message?.type === "PROBE_MAIN") {
+    (async () => {
+      const tabId = _sender?.tab?.id;
+      if (!tabId) {
+        sendResponse({ ok: false, reason: "no-tab" });
+        return;
+      }
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          files: ["page-actions.js"]
+        });
+        const [{ result } = {}] = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          func: () => {
+            try {
+              return window.__fbhProbe ? window.__fbhProbe() : { error: "bridge-missing" };
+            } catch (err) {
+              return { error: String(err?.message || err) };
+            }
+          }
+        });
+        sendResponse(result || {});
+      } catch (err) {
+        sendResponse({ error: String(err?.message || err) });
+      }
+    })();
     return true;
   }
 
