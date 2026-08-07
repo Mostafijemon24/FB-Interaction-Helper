@@ -1,6 +1,6 @@
 /**
  * MAIN-world comment fill for Facebook Lexical editors.
- * Inserts the comment text exactly once, then submits.
+ * Inserts the comment text once (no method chaining), then submits.
  */
 (() => {
   function visible(el) {
@@ -60,6 +60,10 @@
       .replace(/\u200b|\ufeff|\u00a0/g, "")
       .replace(/\s+/g, " ")
       .trim();
+  }
+
+  function compact(value) {
+    return normalizeText(value).replace(/\s+/g, "");
   }
 
   function readText(el) {
@@ -127,8 +131,8 @@
   }
 
   function isDuplicateOf(got, want) {
-    const g = normalizeText(got);
-    const w = normalizeText(want);
+    const g = compact(got);
+    const w = compact(want);
     if (!w || !g || g === w) return false;
     if (g.length > w.length && g.length % w.length === 0) {
       return w.repeat(g.length / w.length) === g;
@@ -136,14 +140,19 @@
     return false;
   }
 
-  /**
-   * Try a single insert strategy. After EACH attempt, stop if any text appeared.
-   * Never chain insertText + beforeinput + paste — that triples the comment.
-   */
+  function isAcceptable(got, want) {
+    if (!got || !want) return false;
+    if (normalizeText(got) === normalizeText(want)) return true;
+    if (compact(got) === compact(want)) return true;
+    // FB sometimes keeps a trailing zero-width / emoji variant
+    if (compact(got).startsWith(compact(want)) && compact(got).length <= compact(want).length + 2) {
+      return !isDuplicateOf(got, want);
+    }
+    return false;
+  }
+
   function insertExactlyOnce(el, text) {
     selectAll(el);
-
-    // 1) Preferred: native insertText over current selection (replace).
     try {
       document.execCommand("insertText", false, text);
     } catch {
@@ -152,7 +161,6 @@
     let got = readText(el);
     if (got) return got;
 
-    // 2) Lexical PASTE_COMMAND only if still empty.
     const editor = getLexical(el);
     if (editor?._commands) {
       try {
@@ -171,7 +179,6 @@
       if (got) return got;
     }
 
-    // 3) ClipboardEvent paste only if still empty.
     try {
       const data = new DataTransfer();
       data.setData("text/plain", text);
@@ -215,13 +222,11 @@
   }
 
   function submit(el) {
-    // Prefer explicit Comment/Post button — Enter alone often leaves a draft.
     const btn = findSubmitButton(el);
     if (btn) {
       btn.click();
       return "button";
     }
-
     const opts = {
       key: "Enter",
       code: "Enter",
@@ -253,30 +258,44 @@
       el.focus();
       clearBox(el);
 
-      // If clear failed, abort — never append onto leftover draft.
+      // Leftover draft: try one forced replace via select-all + insert instead of aborting.
       if (readText(el)) {
-        return { ok: false, reason: "clear-failed", textLen: readText(el).length };
+        selectAll(el);
+        try {
+          document.execCommand("insertText", false, want);
+        } catch {
+          // ignore
+        }
+      } else {
+        insertExactlyOnce(el, want);
       }
 
-      const got = insertExactlyOnce(el, want);
-
-      if (!got) {
-        return { ok: false, reason: "type-failed", textLen: 0 };
-      }
+      const got = readText(el);
+      if (!got) return { ok: false, reason: "type-failed", textLen: 0 };
 
       if (isDuplicateOf(got, want)) {
         clearBox(el);
-        return { ok: false, reason: "duplicate-blocked", textLen: got.length, got };
+        selectAll(el);
+        try {
+          document.execCommand("insertText", false, want);
+        } catch {
+          // ignore
+        }
       }
 
-      if (normalizeText(got) !== want) {
-        // Wrong/partial text — clear draft so scroll won't show Leave page.
+      const finalGot = readText(el);
+      if (isDuplicateOf(finalGot, want)) {
         clearBox(el);
-        return { ok: false, reason: "mismatch", textLen: got.length, got, want };
+        return { ok: false, reason: "duplicate-blocked", textLen: finalGot.length, got: finalGot };
+      }
+
+      if (!isAcceptable(finalGot, want)) {
+        clearBox(el);
+        return { ok: false, reason: "mismatch", textLen: finalGot.length, got: finalGot, want };
       }
 
       const how = submit(el);
-      return { ok: true, reason: how, textLen: want.length };
+      return { ok: true, reason: how, textLen: want.length, got: finalGot };
     } finally {
       el.removeAttribute("data-fbh-filling");
     }
