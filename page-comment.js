@@ -55,6 +55,10 @@
     return nodes.find((n) => isCommentBox(n)) || null;
   }
 
+  function readText(el) {
+    return (el.innerText || el.textContent || "").replace(/\u200b/g, "").trim();
+  }
+
   function selectAll(el) {
     el.focus();
     const range = document.createRange();
@@ -64,8 +68,56 @@
     sel.addRange(range);
   }
 
-  function readText(el) {
-    return (el.innerText || el.textContent || "").replace(/\u200b/g, "").trim();
+  function getLexical(el) {
+    const root = el.closest("[data-lexical-editor]") || el;
+    return root.__lexicalEditor || el.__lexicalEditor || null;
+  }
+
+  /** Wipe composer so later fill methods cannot concatenate. */
+  function clearBox(el) {
+    el.focus();
+    selectAll(el);
+    try {
+      document.execCommand("selectAll", false, null);
+    } catch {
+      // ignore
+    }
+    try {
+      document.execCommand("delete", false, null);
+    } catch {
+      // ignore
+    }
+    try {
+      document.execCommand("insertText", false, "");
+    } catch {
+      // ignore
+    }
+
+    const editor = getLexical(el);
+    if (editor) {
+      try {
+        // Replace full editor state with empty paragraph when API is available.
+        if (typeof editor.setEditorState === "function" && typeof editor.parseEditorState === "function") {
+          const empty = editor.parseEditorState(
+            '{"root":{"children":[{"children":[],"direction":null,"format":"","indent":0,"type":"paragraph","version":1}],"direction":null,"format":"","indent":0,"type":"root","version":1}}'
+          );
+          editor.setEditorState(empty);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (readText(el)) {
+      try {
+        el.textContent = "";
+        el.dispatchEvent(
+          new InputEvent("input", { bubbles: true, composed: true, inputType: "deleteContentBackward" })
+        );
+      } catch {
+        // ignore
+      }
+    }
   }
 
   function pasteText(el, text) {
@@ -89,8 +141,7 @@
   }
 
   function tryLexicalPaste(el, text) {
-    const root = el.closest("[data-lexical-editor]") || el;
-    const editor = root.__lexicalEditor;
+    const editor = getLexical(el);
     if (!editor) return false;
     try {
       const keys = editor._commands ? [...editor._commands.keys()] : [];
@@ -101,10 +152,48 @@
       const data = new DataTransfer();
       data.setData("text/plain", text);
       editor.dispatchCommand(pasteCmd, new ClipboardEvent("paste", { clipboardData: data }));
-      return readText(el).length > 0;
+      return true;
     } catch {
       return false;
     }
+  }
+
+  /** If fill methods concatenated "Nice! RoxNice! Rox…", collapse to one copy. */
+  function dedupeRepeated(current, intended) {
+    const want = String(intended || "").trim();
+    const got = String(current || "").trim();
+    if (!want || !got) return got;
+    if (got === want) return got;
+    if (got.startsWith(want) && got.length % want.length === 0) {
+      const times = got.length / want.length;
+      if (times > 1 && want.repeat(times) === got) return want;
+    }
+    // Soft check: repeated concatenation without exact modulus (truncated UI)
+    if (got.startsWith(want + want.slice(0, Math.min(4, want.length)))) {
+      return want;
+    }
+    return got;
+  }
+
+  function ensureExactText(el, text) {
+    const want = String(text || "");
+    let got = readText(el);
+    const fixed = dedupeRepeated(got, want);
+    if (fixed === want && got === want) return true;
+    if (fixed === want && got !== want) {
+      clearBox(el);
+      selectAll(el);
+      document.execCommand("insertText", false, want);
+      got = readText(el);
+    }
+    if (got === want) return true;
+    if (got.includes(want) && got.length > want.length) {
+      clearBox(el);
+      selectAll(el);
+      document.execCommand("insertText", false, want);
+      return readText(el) === want || readText(el).length === want.length;
+    }
+    return got.length > 0 && got.length <= want.length * 1.15;
   }
 
   function submit(el) {
@@ -136,58 +225,96 @@
     if (btn) btn.click();
   }
 
-  window.__fbhFillComment = function __fbhFillComment(text) {
-    const el = findBox();
-    if (!el) return { ok: false, reason: "no-box", textLen: 0 };
-
-    el.focus();
+  function fillOnce(el, text) {
+    clearBox(el);
     selectAll(el);
+
+    // Prefer a single insertText (replaces selection).
     try {
-      document.execCommand("delete", false, null);
+      if (document.execCommand("insertText", false, text) && readText(el)) {
+        return "insertText";
+      }
     } catch {
-      // ignore
+      // continue
     }
 
-    if (tryLexicalPaste(el, text) && readText(el).length) {
-      submit(el);
-      return { ok: true, reason: "lexical", textLen: readText(el).length };
+    clearBox(el);
+    selectAll(el);
+    if (tryLexicalPaste(el, text) && readText(el)) {
+      return "lexical";
     }
 
+    clearBox(el);
     selectAll(el);
     pasteText(el, text);
-    if (readText(el).includes(text) || readText(el).length >= Math.min(2, text.length)) {
-      submit(el);
-      return { ok: true, reason: "paste", textLen: readText(el).length };
+    if (readText(el)) {
+      return "paste";
     }
 
+    clearBox(el);
     selectAll(el);
-    try {
-      document.execCommand("delete", false, null);
-    } catch {
-      // ignore
-    }
-    const inserted = document.execCommand("insertText", false, text);
-    if (inserted && readText(el).length) {
-      submit(el);
-      return { ok: true, reason: "insertText", textLen: readText(el).length };
-    }
-
-    // Slow type fallback
-    selectAll(el);
-    try {
-      document.execCommand("delete", false, null);
-    } catch {
-      // ignore
-    }
     for (const ch of String(text)) {
       document.execCommand("insertText", false, ch);
     }
-    const len = readText(el).length;
-    if (len >= Math.min(2, text.length)) {
-      submit(el);
-      return { ok: true, reason: "typed", textLen: len };
+    if (readText(el)) {
+      return "typed";
     }
+    return null;
+  }
 
-    return { ok: false, reason: "type-failed", textLen: len };
+  window.__fbhFillComment = function __fbhFillComment(text) {
+    const want = String(text || "");
+    if (!want.trim()) return { ok: false, reason: "empty", textLen: 0 };
+
+    const el = findBox();
+    if (!el) return { ok: false, reason: "no-box", textLen: 0 };
+
+    // Prevent overlapping fills into the same composer.
+    if (el.getAttribute("data-fbh-filling") === "1") {
+      return { ok: false, reason: "busy", textLen: readText(el).length };
+    }
+    el.setAttribute("data-fbh-filling", "1");
+
+    try {
+      el.focus();
+      const method = fillOnce(el, want);
+      if (!method) {
+        return { ok: false, reason: "type-failed", textLen: readText(el).length };
+      }
+
+      if (!ensureExactText(el, want)) {
+        clearBox(el);
+        selectAll(el);
+        document.execCommand("insertText", false, want);
+      }
+
+      const finalText = dedupeRepeated(readText(el), want);
+      if (finalText !== readText(el)) {
+        clearBox(el);
+        selectAll(el);
+        document.execCommand("insertText", false, want);
+      }
+
+      const len = readText(el).length;
+      if (len < Math.min(2, want.length)) {
+        return { ok: false, reason: "type-failed", textLen: len };
+      }
+
+      // Hard guard: never submit concatenated spam.
+      const current = readText(el);
+      if (current.length > want.length * 1.5) {
+        clearBox(el);
+        selectAll(el);
+        document.execCommand("insertText", false, want);
+      }
+      if (readText(el).length > want.length * 1.5) {
+        return { ok: false, reason: "duplicate-blocked", textLen: readText(el).length };
+      }
+
+      submit(el);
+      return { ok: true, reason: method, textLen: readText(el).length || want.length };
+    } finally {
+      el.removeAttribute("data-fbh-filling");
+    }
   };
 })();

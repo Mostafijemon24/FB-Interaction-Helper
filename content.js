@@ -23,6 +23,7 @@
     lastActionAt: 0,
     lastSocial: null,
     socialFailStreak: 0,
+    commenting: false,
     dead: false
   };
 
@@ -757,18 +758,72 @@
     }
   }
 
+  function clearCommentEditor(root) {
+    try {
+      root.focus();
+      selectEditorContents(root);
+      document.execCommand("selectAll", false, null);
+      document.execCommand("delete", false, null);
+      document.execCommand("insertText", false, "");
+    } catch {
+      // ignore
+    }
+    if (editorText(root)) {
+      try {
+        root.textContent = "";
+        root.dispatchEvent(
+          new InputEvent("input", {
+            bubbles: true,
+            composed: true,
+            inputType: "deleteContentBackward"
+          })
+        );
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function isRepeatedCommentText(current, intended) {
+    const want = String(intended || "").trim();
+    const got = String(current || "").trim();
+    if (!want || !got || got === want) return false;
+    if (got.length > want.length * 1.5) return true;
+    if (got.length % want.length === 0 && want.repeat(got.length / want.length) === got) {
+      return got.length > want.length;
+    }
+    return got.startsWith(want + want.slice(0, Math.min(4, want.length)));
+  }
+
   async function insertTextIntoBox(box, text) {
     const root =
       box.closest?.('[data-lexical-editor="true"]') ||
       (box.getAttribute?.("data-lexical-editor") === "true" ? box : box);
+    const want = String(text || "");
 
     root.scrollIntoView({ block: "center", behavior: "smooth" });
     await delay(250);
     dispatchHumanClick(root);
     root.focus();
     await delay(200);
+    clearCommentEditor(root);
     selectEditorContents(root);
 
+    // One method only — never stack paste + insertText + typing.
+    try {
+      if (document.execCommand("insertText", false, want) && editorText(root)) {
+        if (isRepeatedCommentText(editorText(root), want)) {
+          clearCommentEditor(root);
+          document.execCommand("insertText", false, want);
+        }
+        return editorText(root).length >= Math.min(2, want.length);
+      }
+    } catch {
+      // continue
+    }
+
+    clearCommentEditor(root);
+    selectEditorContents(root);
     try {
       const lexical = root.__lexicalEditor;
       if (lexical?._commands) {
@@ -777,50 +832,37 @@
         );
         if (pasteCmd) {
           const data = new DataTransfer();
-          data.setData("text/plain", text);
+          data.setData("text/plain", want);
           lexical.dispatchCommand(pasteCmd, new ClipboardEvent("paste", { clipboardData: data }));
           await delay(120);
-          if (editorText(root).length >= Math.min(2, text.length)) return true;
+          if (editorText(root).length >= Math.min(2, want.length)) {
+            if (isRepeatedCommentText(editorText(root), want)) {
+              clearCommentEditor(root);
+              document.execCommand("insertText", false, want);
+            }
+            return true;
+          }
         }
       }
     } catch {
       // continue
     }
 
+    clearCommentEditor(root);
     selectEditorContents(root);
-    try {
-      document.execCommand("delete", false, null);
-    } catch {
-      // ignore
-    }
-    dispatchPaste(root, text);
+    dispatchPaste(root, want);
     await delay(150);
-    if (editorText(root).includes(text) || editorText(root).length >= Math.min(3, text.length)) {
-      return true;
-    }
-
-    selectEditorContents(root);
-    try {
-      document.execCommand("delete", false, null);
-    } catch {
-      // ignore
-    }
-    try {
-      if (document.execCommand("insertText", false, text)) {
-        await delay(80);
-        if (editorText(root).length) return true;
+    if (editorText(root).includes(want) || editorText(root).length >= Math.min(3, want.length)) {
+      if (isRepeatedCommentText(editorText(root), want)) {
+        clearCommentEditor(root);
+        document.execCommand("insertText", false, want);
       }
-    } catch {
-      // continue
+      return editorText(root).length >= Math.min(2, want.length);
     }
 
+    clearCommentEditor(root);
     selectEditorContents(root);
-    try {
-      document.execCommand("delete", false, null);
-    } catch {
-      // ignore
-    }
-    for (const ch of text) {
+    for (const ch of want) {
       try {
         document.execCommand("insertText", false, ch);
       } catch {
@@ -845,7 +887,11 @@
       await delay(18 + Math.floor(Math.random() * 35));
     }
     await delay(100);
-    return editorText(root).length >= Math.min(2, text.length);
+    if (isRepeatedCommentText(editorText(root), want)) {
+      clearCommentEditor(root);
+      document.execCommand("insertText", false, want);
+    }
+    return editorText(root).length >= Math.min(2, want.length);
   }
 
   function findCommentSubmitButton(box) {
@@ -882,6 +928,7 @@
     const root =
       box.closest?.('[data-lexical-editor="true"]') ||
       (box.getAttribute?.("contenteditable") === "true" ? box : box);
+    const want = String(text || "");
 
     // Mark target so MAIN-world bridge can find the exact composer.
     document.querySelectorAll("[data-fbh-target]").forEach((n) => n.removeAttribute("data-fbh-target"));
@@ -897,49 +944,37 @@
     dispatchHumanClick(root);
     root.focus();
     await delay(250);
+    clearCommentEditor(root);
 
-    // Primary path: edit inside Facebook's own JS world (Lexical).
+    // Primary path: edit inside Facebook's own JS world (Lexical). One shot only.
     const mainResult = await sendMessage({
       type: "FILL_COMMENT_MAIN",
-      text: String(text || "")
+      text: want
     });
     if (mainResult?.ok) {
       await delay(400);
       return true;
     }
 
-    // Clipboard paste (works when extension has clipboardWrite + focused editor).
-    try {
-      await navigator.clipboard.writeText(String(text || ""));
-      root.focus();
-      selectEditorContents(root);
-      const pasted = document.execCommand("paste");
-      await delay(200);
-      if (pasted && editorText(root).length >= Math.min(2, text.length)) {
-        const enterOpts = {
-          key: "Enter",
-          code: "Enter",
-          keyCode: 13,
-          which: 13,
-          bubbles: true,
-          cancelable: true,
-          composed: true
-        };
-        root.dispatchEvent(new KeyboardEvent("keydown", enterOpts));
-        root.dispatchEvent(new KeyboardEvent("keyup", enterOpts));
-        await delay(300);
-        const postBtn = findCommentSubmitButton(root);
-        if (postBtn) dispatchHumanClick(postBtn);
-        return true;
-      }
-    } catch {
-      // continue
+    // If MAIN partially filled / duplicated, wipe before any fallback.
+    if (editorText(root) || mainResult?.reason === "duplicate-blocked") {
+      clearCommentEditor(root);
     }
 
-    // Fallback: isolated-world typing (older FB / non-Lexical).
-    const inserted = await insertTextIntoBox(root, text);
+    // Fallback: isolated-world typing (single method chain, clears between attempts).
+    const inserted = await insertTextIntoBox(root, want);
     if (!inserted) {
       console.warn("[FB Helper] comment fill failed", mainResult);
+      return false;
+    }
+
+    if (isRepeatedCommentText(editorText(root), want)) {
+      clearCommentEditor(root);
+      selectEditorContents(root);
+      document.execCommand("insertText", false, want);
+    }
+    if (isRepeatedCommentText(editorText(root), want)) {
+      console.warn("[FB Helper] blocked duplicated comment text", editorText(root));
       return false;
     }
 
@@ -1121,12 +1156,22 @@
 
   async function doCommentOnce(text, { forced = false } = {}) {
     if (!text) return { ok: false, reason: "empty-text", found: 0 };
+    if (state.commenting) return { ok: false, reason: "busy", found: 0 };
 
     if (!forced) {
       const commentProb = state.settings?.commentChance ?? 1;
       if (!chance(commentProb)) return { ok: false, reason: "skipped", found: 0 };
     }
 
+    state.commenting = true;
+    try {
+      return await doCommentOnceUnlocked(text);
+    } finally {
+      state.commenting = false;
+    }
+  }
+
+  async function doCommentOnceUnlocked(text) {
     let opened = await openCommentComposer(null);
     let box = opened?.box || null;
     let trackedId = opened?.postId || null;
