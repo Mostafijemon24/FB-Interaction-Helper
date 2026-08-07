@@ -95,10 +95,16 @@
     return id;
   }
 
-  function isActed(el, excludeIds) {
+  function isActed(el, excludeIds, action) {
     const article = getArticle(el);
-    if (article?.getAttribute("data-fbh-acted") === "1") return true;
-    if (article?.querySelector?.(".fbh-post-badge .liked, .fbh-post-badge .commented")) return true;
+    if (!article) {
+      const id = getPostId(el);
+      return Boolean(id && Array.isArray(excludeIds) && excludeIds.includes(id));
+    }
+    // Prefer per-action flags so one bad mark does not freeze the whole feed unit.
+    if (action === "like" && article.getAttribute("data-fbh-liked") === "1") return true;
+    if (action === "comment" && article.getAttribute("data-fbh-commented") === "1") return true;
+    if (article.getAttribute("data-fbh-acted") === "1") return true;
     const id = getPostId(el);
     if (id && Array.isArray(excludeIds) && excludeIds.includes(id)) return true;
     return false;
@@ -188,7 +194,7 @@
     for (const el of document.querySelectorAll('[role="button"], [aria-label]')) {
       if (!visible(el)) continue;
       if (el.getAttribute("aria-pressed") === "true") continue;
-      if (isActed(el, excludeIds)) continue;
+      if (isActed(el, excludeIds, "like")) continue;
       if (matchLike(nameOf(el))) candidates.push(el);
     }
     if (candidates.length) return pickBest(candidates);
@@ -196,7 +202,7 @@
     for (const bar of actionBars()) {
       const first = bar.buttons[0];
       const second = bar.buttons[1];
-      if (!first || isActed(first, excludeIds)) continue;
+      if (!first || isActed(first, excludeIds, "like")) continue;
       if (first.getAttribute("aria-pressed") === "true") continue;
       const n1 = nameOf(first).toLowerCase();
       const n2 = nameOf(second).toLowerCase();
@@ -211,14 +217,14 @@
     const candidates = [];
     for (const el of document.querySelectorAll('[role="button"], [aria-label]')) {
       if (!visible(el)) continue;
-      if (isActed(el, excludeIds)) continue;
+      if (isActed(el, excludeIds, "comment")) continue;
       if (matchComment(nameOf(el))) candidates.push(el);
     }
     if (candidates.length) return pickBest(candidates);
 
     for (const bar of actionBars()) {
       const btn = bar.buttons[1];
-      if (!btn || isActed(btn, excludeIds)) continue;
+      if (!btn || isActed(btn, excludeIds, "comment")) continue;
       return btn;
     }
     return null;

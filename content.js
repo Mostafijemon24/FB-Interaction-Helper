@@ -942,7 +942,6 @@
       (box.getAttribute?.("contenteditable") === "true" ? box : box);
     const want = normalizeCommentText(text);
 
-    // Mark target so MAIN-world bridge can find the exact composer.
     document.querySelectorAll("[data-fbh-target]").forEach((n) => n.removeAttribute("data-fbh-target"));
     try {
       root.setAttribute("data-fbh-target", "comment");
@@ -957,33 +956,76 @@
     root.focus();
     await delay(250);
 
-    // Only MAIN-world fill — isolated-world fallbacks were stacking duplicate inserts.
     const mainResult = await sendMessage({
       type: "FILL_COMMENT_MAIN",
       text: want
     });
 
     if (mainResult?.ok) {
-      // Wait for FB to accept submit; if draft remains, click Post once more.
-      await delay(700);
+      await delay(500);
+      // FB often keeps text briefly after a successful post — do not treat that as failure.
       if (normalizeCommentText(editorText(root))) {
         const postBtn = findCommentSubmitButton(root);
         if (postBtn) {
           dispatchHumanClick(postBtn);
-          await delay(600);
+          await delay(400);
         }
       }
+      // Clear leftover draft so later scrolls do not hit Leave page.
       if (normalizeCommentText(editorText(root))) {
-        // Still stuck with draft — abandon so scroll won't freeze on Leave page.
         await abandonCommentDraft(root);
-        return false;
       }
       return true;
     }
 
-    console.warn("[FB Helper] comment fill rejected", mainResult);
-    await abandonCommentDraft(root);
-    return false;
+    // Single-method isolated fallback (never chain multiple inserts).
+    if (
+      mainResult?.reason === "duplicate-blocked" ||
+      mainResult?.reason === "mismatch" ||
+      mainResult?.reason === "busy"
+    ) {
+      console.warn("[FB Helper] comment fill rejected", mainResult);
+      await abandonCommentDraft(root);
+      return false;
+    }
+
+    clearCommentEditor(root);
+    selectEditorContents(root);
+    let inserted = false;
+    try {
+      inserted = document.execCommand("insertText", false, want);
+    } catch {
+      inserted = false;
+    }
+    await delay(150);
+    let got = normalizeCommentText(editorText(root));
+    if (!got || isRepeatedCommentText(got, want)) {
+      console.warn("[FB Helper] comment fill failed", mainResult, got);
+      await abandonCommentDraft(root);
+      return false;
+    }
+
+    const postBtn = findCommentSubmitButton(root);
+    if (postBtn) {
+      dispatchHumanClick(postBtn);
+    } else {
+      const enterOpts = {
+        key: "Enter",
+        code: "Enter",
+        keyCode: 13,
+        which: 13,
+        bubbles: true,
+        cancelable: true,
+        composed: true
+      };
+      root.dispatchEvent(new KeyboardEvent("keydown", enterOpts));
+      root.dispatchEvent(new KeyboardEvent("keyup", enterOpts));
+    }
+    await delay(500);
+    if (normalizeCommentText(editorText(root))) {
+      await abandonCommentDraft(root);
+    }
+    return Boolean(inserted || got);
   }
 
   async function autoScrollOnce() {
@@ -1253,11 +1295,11 @@
     };
   }
 
-  function resetScrollQuota() {
+  function resetScrollQuota({ clearFails = true } = {}) {
     const range = state.settings?.scrollsBeforeAction || [3, 4];
     state.scrollsNeeded = randBetween(range[0], range[1]);
     state.scrollsSinceAction = 0;
-    state.socialFailStreak = 0;
+    if (clearFails) state.socialFailStreak = 0;
   }
 
   /**
@@ -1293,7 +1335,9 @@
 
   async function attemptSocial(preferred) {
     const s = state.settings;
+    dismissUnfinishedCommentDialog();
 
+    const failures = [];
     const runOne = async (action) => {
       if (action === "like" && s.autoLike) {
         const result = await doLikeOnce({ forced: true });
@@ -1301,6 +1345,7 @@
           state.lastSocial = "like";
           return { action: "like", result, all: [{ action: "like", result }] };
         }
+        failures.push(`like:${result?.reason || "fail"}`);
         return null;
       }
       if (action === "comment" && s.autoComment) {
@@ -1309,6 +1354,7 @@
           state.lastSocial = "comment";
           return { action: "comment", result, all: [{ action: "comment", result }] };
         }
+        failures.push(`comment:${result?.reason || "fail"}`);
         return null;
       }
       return null;
@@ -1327,7 +1373,7 @@
       const success = await runOne(action);
       if (success) return success;
     }
-    return null;
+    return { action: null, result: null, all: [], failures };
   }
 
   async function tick() {
@@ -1365,18 +1411,20 @@
           resetScrollQuota();
         } else {
           state.socialFailStreak += 1;
+          const why = (success?.failures || []).join(", ") || "no-target";
+          // Full 3–4 scroll cycle before the next social attempt (find fresh posts).
           if (state.settings.autoScroll) {
+            resetScrollQuota({ clearFails: false });
             await autoScrollOnce();
-            state.scrollsSinceAction = Math.max(state.scrollsNeeded, state.scrollsSinceAction);
           }
-          if (state.socialFailStreak <= 3 || state.socialFailStreak % 5 === 0) {
+          if (state.socialFailStreak <= 5 || state.socialFailStreak % 4 === 0) {
             ensureActivityPanel();
             const list = document.querySelector("#fbh-activity-panel .fbh-list");
             if (list) {
               const note = document.createElement("div");
               note.className = "fbh-item";
               note.innerHTML = `<div class="fbh-meta"><b class="like">Retry</b></div>
-                <div class="fbh-snippet">Waiting for posts after ${state.scrollsNeeded} scrolls (fail #${state.socialFailStreak}).</div>`;
+                <div class="fbh-snippet">React/Comment missed (${escapeHtml(why)}). Scrolling for new posts #${state.socialFailStreak}</div>`;
               list.prepend(note);
             }
           }
