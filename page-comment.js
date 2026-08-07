@@ -1,8 +1,6 @@
 /**
- * Runs in the page MAIN world (not the extension isolated world).
- * Facebook's Lexical editor only reliably accepts edits from this context.
- *
- * Rule: clear once → insert the exact text once → submit only if exact match.
+ * MAIN-world comment fill for Facebook Lexical editors.
+ * Inserts the comment text exactly once, then submits.
  */
 (() => {
   function visible(el) {
@@ -68,17 +66,17 @@
     return normalizeText(el.innerText || el.textContent || "");
   }
 
-  function codePoints(value) {
-    return [...String(value || "")];
-  }
-
   function selectAll(el) {
     el.focus();
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    const sel = window.getSelection();
-    sel.removeAllRanges();
-    sel.addRange(range);
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(el);
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch {
+      // ignore
+    }
   }
 
   function getLexical(el) {
@@ -89,24 +87,15 @@
   function clearBox(el) {
     el.focus();
     const editor = getLexical(el);
-    if (editor && typeof editor.update === "function") {
-      try {
-        editor.update(() => {
-          // Best-effort: select all + delete through DOM still needed for many builds.
-        });
-      } catch {
-        // ignore
+    try {
+      if (editor?.setEditorState && editor?.parseEditorState) {
+        const empty = editor.parseEditorState(
+          '{"root":{"children":[{"children":[],"direction":null,"format":"","indent":0,"type":"paragraph","version":1}],"direction":null,"format":"","indent":0,"type":"root","version":1}}'
+        );
+        editor.setEditorState(empty);
       }
-      try {
-        if (typeof editor.setEditorState === "function" && typeof editor.parseEditorState === "function") {
-          const empty = editor.parseEditorState(
-            '{"root":{"children":[{"children":[],"direction":null,"format":"","indent":0,"type":"paragraph","version":1}],"direction":null,"format":"","indent":0,"type":"root","version":1}}'
-          );
-          editor.setEditorState(empty);
-        }
-      } catch {
-        // ignore
-      }
+    } catch {
+      // ignore
     }
 
     selectAll(el);
@@ -117,7 +106,6 @@
       // ignore
     }
 
-    // Force empty if Lexical ignored execCommand.
     if (readText(el)) {
       try {
         el.innerHTML = "<p><br></p>";
@@ -138,42 +126,52 @@
     }
   }
 
-  function insertOnce(el, text) {
+  function isDuplicateOf(got, want) {
+    const g = normalizeText(got);
+    const w = normalizeText(want);
+    if (!w || !g || g === w) return false;
+    if (g.length > w.length && g.length % w.length === 0) {
+      return w.repeat(g.length / w.length) === g;
+    }
+    return false;
+  }
+
+  /**
+   * Try a single insert strategy. After EACH attempt, stop if any text appeared.
+   * Never chain insertText + beforeinput + paste — that triples the comment.
+   */
+  function insertExactlyOnce(el, text) {
     selectAll(el);
-    // Atomic insert of the full string (never char-by-char — breaks emoji).
+
+    // 1) Preferred: native insertText over current selection (replace).
     try {
-      if (document.execCommand("insertText", false, text)) {
-        return true;
+      document.execCommand("insertText", false, text);
+    } catch {
+      // ignore
+    }
+    let got = readText(el);
+    if (got) return got;
+
+    // 2) Lexical PASTE_COMMAND only if still empty.
+    const editor = getLexical(el);
+    if (editor?._commands) {
+      try {
+        const pasteCmd = [...editor._commands.keys()].find(
+          (c) => c && (c.type === "PASTE_COMMAND" || String(c).includes("PASTE"))
+        );
+        if (pasteCmd) {
+          const data = new DataTransfer();
+          data.setData("text/plain", text);
+          editor.dispatchCommand(pasteCmd, new ClipboardEvent("paste", { clipboardData: data }));
+        }
+      } catch {
+        // ignore
       }
-    } catch {
-      // continue
+      got = readText(el);
+      if (got) return got;
     }
 
-    try {
-      const data = new DataTransfer();
-      data.setData("text/plain", text);
-      el.dispatchEvent(
-        new InputEvent("beforeinput", {
-          bubbles: true,
-          cancelable: true,
-          composed: true,
-          inputType: "insertFromPaste",
-          data: text
-        })
-      );
-      el.dispatchEvent(
-        new InputEvent("input", {
-          bubbles: true,
-          composed: true,
-          inputType: "insertFromPaste",
-          data: text
-        })
-      );
-      if (readText(el)) return true;
-    } catch {
-      // continue
-    }
-
+    // 3) ClipboardEvent paste only if still empty.
     try {
       const data = new DataTransfer();
       data.setData("text/plain", text);
@@ -185,29 +183,45 @@
           clipboardData: data
         })
       );
-      return Boolean(readText(el));
     } catch {
-      return false;
+      // ignore
     }
+    return readText(el);
   }
 
-  function isExact(got, want) {
-    return normalizeText(got) === normalizeText(want);
-  }
+  function findSubmitButton(el) {
+    const scopes = [
+      el.closest("form"),
+      el.closest('[role="article"]'),
+      el.closest('[role="dialog"]'),
+      el.parentElement,
+      el.parentElement?.parentElement,
+      el.parentElement?.parentElement?.parentElement
+    ].filter(Boolean);
 
-  function isDuplicateOf(got, want) {
-    const g = normalizeText(got);
-    const w = normalizeText(want);
-    if (!w || !g || g === w) return false;
-    const gp = codePoints(g).join("");
-    const wp = codePoints(w).join("");
-    if (gp.length > wp.length && gp.length % wp.length === 0) {
-      return wp.repeat(gp.length / wp.length) === gp;
+    for (const scope of scopes) {
+      for (const btn of scope.querySelectorAll('[role="button"], button')) {
+        if (!visible(btn)) continue;
+        if (btn === el || btn.contains(el)) continue;
+        const label = labelOf(btn).toLowerCase();
+        if (!label) continue;
+        if (/gif|emoji|sticker|photo|attach|live|avatar|profile|mention/.test(label)) continue;
+        if (/^(comment|post|send|publish|মন্তব্য|পোস্ট)($|\s|:)/i.test(label)) {
+          return btn;
+        }
+      }
     }
-    return false;
+    return null;
   }
 
   function submit(el) {
+    // Prefer explicit Comment/Post button — Enter alone often leaves a draft.
+    const btn = findSubmitButton(el);
+    if (btn) {
+      btn.click();
+      return "button";
+    }
+
     const opts = {
       key: "Enter",
       code: "Enter",
@@ -220,20 +234,7 @@
     el.dispatchEvent(new KeyboardEvent("keydown", opts));
     el.dispatchEvent(new KeyboardEvent("keypress", opts));
     el.dispatchEvent(new KeyboardEvent("keyup", opts));
-
-    const scope =
-      el.closest("form") ||
-      el.closest('[role="article"]') ||
-      el.closest('[role="dialog"]') ||
-      el.parentElement?.parentElement;
-    if (!scope) return;
-    const btn = [...scope.querySelectorAll('[role="button"], button')].find((b) => {
-      if (!visible(b)) return false;
-      const label = labelOf(b).toLowerCase();
-      if (/gif|emoji|sticker|photo|attach/.test(label)) return false;
-      return /^(comment|post|send|publish|মন্তব্য|পোস্ট)($|\s|:)/i.test(label);
-    });
-    if (btn) btn.click();
+    return "enter";
   }
 
   window.__fbhFillComment = function __fbhFillComment(text) {
@@ -251,44 +252,44 @@
     try {
       el.focus();
       clearBox(el);
+
+      // If clear failed, abort — never append onto leftover draft.
       if (readText(el)) {
         return { ok: false, reason: "clear-failed", textLen: readText(el).length };
       }
 
-      const inserted = insertOnce(el, want);
-      let got = readText(el);
+      const got = insertExactlyOnce(el, want);
 
-      // One repair attempt only if empty or exact-duplicate concatenation.
-      if ((!inserted || !got || isDuplicateOf(got, want)) && got !== want) {
-        clearBox(el);
-        if (readText(el)) {
-          return { ok: false, reason: "clear-failed", textLen: readText(el).length };
-        }
-        insertOnce(el, want);
-        got = readText(el);
+      if (!got) {
+        return { ok: false, reason: "type-failed", textLen: 0 };
       }
 
       if (isDuplicateOf(got, want)) {
+        clearBox(el);
         return { ok: false, reason: "duplicate-blocked", textLen: got.length, got };
       }
 
-      if (!isExact(got, want)) {
-        // Allow tiny trailing whitespace differences only.
-        if (!got || codePoints(got).length > codePoints(want).length) {
-          return {
-            ok: false,
-            reason: "mismatch",
-            textLen: got.length,
-            got,
-            want
-          };
-        }
+      if (normalizeText(got) !== want) {
+        // Wrong/partial text — clear draft so scroll won't show Leave page.
+        clearBox(el);
+        return { ok: false, reason: "mismatch", textLen: got.length, got, want };
       }
 
-      submit(el);
-      return { ok: true, reason: "filled", textLen: codePoints(want).length };
+      const how = submit(el);
+      return { ok: true, reason: how, textLen: want.length };
     } finally {
       el.removeAttribute("data-fbh-filling");
     }
+  };
+
+  window.__fbhClearCommentDraft = function __fbhClearCommentDraft() {
+    let cleared = 0;
+    for (const el of document.querySelectorAll('[contenteditable="true"]')) {
+      if (!isCommentBox(el)) continue;
+      if (!readText(el)) continue;
+      clearBox(el);
+      cleared += 1;
+    }
+    return { ok: true, cleared };
   };
 })();

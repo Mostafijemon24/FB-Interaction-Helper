@@ -895,6 +895,47 @@
     return null;
   }
 
+  function dismissUnfinishedCommentDialog() {
+    const dialogs = [
+      ...document.querySelectorAll('[role="dialog"], [role="alertdialog"]')
+    ];
+    for (const dlg of dialogs) {
+      const text = (dlg.textContent || "").replace(/\s+/g, " ");
+      if (
+        !/leave page|haven't finished your comment|মন্তব্য.*শেষ|ছেড়ে যেতে|ছেড়ে যেতে/i.test(
+          text
+        )
+      ) {
+        continue;
+      }
+      const buttons = [...dlg.querySelectorAll('[role="button"], button')];
+      const leave = buttons.find((b) =>
+        /leave page|leave|ছেড়ে|ছেড়ে|চলে যান/i.test((b.textContent || b.getAttribute("aria-label") || "").trim())
+      );
+      const stay = buttons.find((b) =>
+        /stay on page|stay|থাকুন|এখানে থাক/i.test((b.textContent || b.getAttribute("aria-label") || "").trim())
+      );
+      // Prefer Leave so automation can continue; draft is cleared separately.
+      if (leave) {
+        dispatchHumanClick(leave);
+        return true;
+      }
+      if (stay) {
+        dispatchHumanClick(stay);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function abandonCommentDraft(box) {
+    dismissUnfinishedCommentDialog();
+    if (box) clearCommentEditor(box);
+    await sendMessage({ type: "CLEAR_COMMENT_DRAFT_MAIN" });
+    await delay(200);
+    dismissUnfinishedCommentDialog();
+  }
+
   async function typeAndSubmitComment(box, text) {
     const root =
       box.closest?.('[data-lexical-editor="true"]') ||
@@ -915,66 +956,41 @@
     dispatchHumanClick(root);
     root.focus();
     await delay(250);
-    clearCommentEditor(root);
 
-    // Primary path: MAIN world fills + submits only on exact text match.
+    // Only MAIN-world fill — isolated-world fallbacks were stacking duplicate inserts.
     const mainResult = await sendMessage({
       type: "FILL_COMMENT_MAIN",
       text: want
     });
+
     if (mainResult?.ok) {
-      await delay(400);
+      // Wait for FB to accept submit; if draft remains, click Post once more.
+      await delay(700);
+      if (normalizeCommentText(editorText(root))) {
+        const postBtn = findCommentSubmitButton(root);
+        if (postBtn) {
+          dispatchHumanClick(postBtn);
+          await delay(600);
+        }
+      }
+      if (normalizeCommentText(editorText(root))) {
+        // Still stuck with draft — abandon so scroll won't freeze on Leave page.
+        await abandonCommentDraft(root);
+        return false;
+      }
       return true;
     }
 
-    // Do not stack more text after a partial/duplicate MAIN attempt.
-    clearCommentEditor(root);
-    if (mainResult?.reason === "duplicate-blocked" || mainResult?.reason === "mismatch") {
-      console.warn("[FB Helper] comment fill rejected", mainResult);
-      return false;
-    }
-
-    const inserted = await insertTextIntoBox(root, want);
-    if (!inserted) {
-      console.warn("[FB Helper] comment fill failed", mainResult);
-      return false;
-    }
-
-    const got = normalizeCommentText(editorText(root));
-    if (isRepeatedCommentText(got, want) || (got && got !== want && [...got].length > [...want].length)) {
-      console.warn("[FB Helper] blocked bad comment text", got, "wanted", want);
-      clearCommentEditor(root);
-      return false;
-    }
-    if (!got) {
-      return false;
-    }
-
-    await delay(randBetween(400, 900));
-    const enterOpts = {
-      key: "Enter",
-      code: "Enter",
-      keyCode: 13,
-      which: 13,
-      bubbles: true,
-      cancelable: true,
-      composed: true
-    };
-    root.dispatchEvent(new KeyboardEvent("keydown", enterOpts));
-    root.dispatchEvent(new KeyboardEvent("keypress", enterOpts));
-    root.dispatchEvent(new KeyboardEvent("keyup", enterOpts));
-    await delay(500);
-    if (editorText(root).length) {
-      const postBtn = findCommentSubmitButton(root);
-      if (postBtn) {
-        dispatchHumanClick(postBtn);
-        await delay(400);
-      }
-    }
-    return true;
+    console.warn("[FB Helper] comment fill rejected", mainResult);
+    await abandonCommentDraft(root);
+    return false;
   }
 
-  function autoScrollOnce() {
+  async function autoScrollOnce() {
+    dismissUnfinishedCommentDialog();
+    await sendMessage({ type: "CLEAR_COMMENT_DRAFT_MAIN" });
+    dismissUnfinishedCommentDialog();
+
     const range = state.settings?.scrollAmountPx || [400, 900];
     window.scrollBy({
       top: randBetween(range[0], range[1]),
@@ -1338,7 +1354,7 @@
       const plan = pickPlan();
 
       if (plan === "scroll") {
-        autoScrollOnce();
+        await autoScrollOnce();
       } else if (plan === "like" || plan === "comment" || plan === "social") {
         await delay(randBetween(500, 900));
         const success = await attemptSocial(plan === "comment" ? "comment" : "like");
@@ -1350,7 +1366,7 @@
         } else {
           state.socialFailStreak += 1;
           if (state.settings.autoScroll) {
-            autoScrollOnce();
+            await autoScrollOnce();
             state.scrollsSinceAction = Math.max(state.scrollsNeeded, state.scrollsSinceAction);
           }
           if (state.socialFailStreak <= 3 || state.socialFailStreak % 5 === 0) {
@@ -1488,7 +1504,7 @@
             return;
           }
           if (message.action === "scroll") {
-            const ok = autoScrollOnce();
+            const ok = await autoScrollOnce();
             sendResponse({ ok, reason: ok ? "scrolled" : "no-target" });
             return;
           }

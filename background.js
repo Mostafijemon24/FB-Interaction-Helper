@@ -372,6 +372,40 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  if (message?.type === "CLEAR_COMMENT_DRAFT_MAIN") {
+    (async () => {
+      const tabId = _sender?.tab?.id;
+      if (!tabId) {
+        sendResponse({ ok: false, reason: "no-tab" });
+        return;
+      }
+      try {
+        await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          files: ["page-comment.js"]
+        });
+        const [{ result } = {}] = await chrome.scripting.executeScript({
+          target: { tabId },
+          world: "MAIN",
+          func: () => {
+            try {
+              return window.__fbhClearCommentDraft
+                ? window.__fbhClearCommentDraft()
+                : { ok: false, reason: "bridge-missing" };
+            } catch (err) {
+              return { ok: false, reason: String(err?.message || err) };
+            }
+          }
+        });
+        sendResponse(result || { ok: false });
+      } catch (err) {
+        sendResponse({ ok: false, reason: String(err?.message || err) });
+      }
+    })();
+    return true;
+  }
+
   if (message?.type === "FIND_CLICK_MAIN") {
     (async () => {
       const tabId = _sender?.tab?.id;
