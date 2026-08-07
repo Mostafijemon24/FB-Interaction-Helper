@@ -228,8 +228,8 @@ async function load() {
   $("commentText").value = s.commentText || "";
   $("keepAliveMinutes").value = s.keepAliveMinutes ?? 8;
 
-  const [likeMin, likeMax] = s.likeDelayMs || [4000, 12000];
-  const [commentMin, commentMax] = s.commentDelayMs || [8000, 20000];
+  const [likeMin, likeMax] = s.likeDelayMs || [3500, 7000];
+  const [commentMin, commentMax] = s.commentDelayMs || [3500, 7000];
   $("likeMin").value = likeMin;
   $("likeMax").value = likeMax;
   $("commentMin").value = commentMin;
@@ -261,6 +261,20 @@ async function save() {
     return;
   }
 
+  const likeDelayMs = [
+    Math.max(1000, Number($("likeMin").value) || 3500),
+    Math.max(1000, Number($("likeMax").value) || 7000)
+  ];
+  const commentDelayMs = [
+    Math.max(1000, Number($("commentMin").value) || 3500),
+    Math.max(1000, Number($("commentMax").value) || 7000)
+  ];
+  // Pace after each react/comment — keep in sync so 1:1 cadence stays snappy.
+  const actionDelayMs = [
+    Math.min(likeDelayMs[0], commentDelayMs[0]),
+    Math.min(likeDelayMs[1], commentDelayMs[1])
+  ];
+
   const settings = {
     autoLike: $("autoLike").checked,
     autoComment: $("autoComment").checked,
@@ -269,18 +283,13 @@ async function save() {
     commentText: $("commentText").value.trim() || "Nice!",
     reactions,
     keepAliveMinutes: Math.max(1, Number($("keepAliveMinutes").value) || 8),
-    likeDelayMs: [
-      Math.max(1000, Number($("likeMin").value) || 4000),
-      Math.max(1000, Number($("likeMax").value) || 12000)
-    ],
-    commentDelayMs: [
-      Math.max(1000, Number($("commentMin").value) || 8000),
-      Math.max(1000, Number($("commentMax").value) || 20000)
-    ],
+    likeDelayMs,
+    commentDelayMs,
+    actionDelayMs,
     scrollSpeed,
     scrollDelayMs: scroll.delay,
     scrollAmountPx: scroll.amount,
-    scrollsBeforeAction: [3, 4],
+    scrollsBeforeAction: [2, 3],
     likeChance: 1,
     commentChance: 1
   };
@@ -302,7 +311,7 @@ async function save() {
   );
 
   setStatus(
-    "Full auto running: leave facebook.com open. Scroll → React → Comment → Report.",
+    "Full auto: scroll 2–3 → react → scroll 2–3 → comment (1:1). Leave facebook.com open.",
     "ok"
   );
 }
@@ -312,6 +321,13 @@ async function startFullAuto() {
   $("autoLike").checked = true;
   $("autoComment").checked = true;
   $("autoScroll").checked = true;
+  // Faster defaults for balanced react/comment cadence.
+  $("scrollSpeed").value = "4";
+  syncScrollSpeedLabel();
+  $("likeMin").value = "3500";
+  $("likeMax").value = "7000";
+  $("commentMin").value = "3500";
+  $("commentMax").value = "7000";
   if (!$("commentText").value.trim()) $("commentText").value = "Nice!";
   if (!selectedReactions().length) setSelectedReactions(["like", "love"]);
   await save();
