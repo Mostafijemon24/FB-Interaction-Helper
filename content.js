@@ -784,15 +784,23 @@
     }
   }
 
+  function normalizeCommentText(value) {
+    return String(value || "")
+      .replace(/\u200b|\ufeff|\u00a0/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  /** True only when `got` is the full intended text repeated 2+ times. */
   function isRepeatedCommentText(current, intended) {
-    const want = String(intended || "").trim();
-    const got = String(current || "").trim();
+    const want = normalizeCommentText(intended);
+    const got = normalizeCommentText(current);
     if (!want || !got || got === want) return false;
-    if (got.length > want.length * 1.5) return true;
-    if (got.length % want.length === 0 && want.repeat(got.length / want.length) === got) {
-      return got.length > want.length;
-    }
-    return got.startsWith(want + want.slice(0, Math.min(4, want.length)));
+    const wp = [...want].join("");
+    const gp = [...got].join("");
+    if (gp.length <= wp.length) return false;
+    if (gp.length % wp.length !== 0) return false;
+    return wp.repeat(gp.length / wp.length) === gp;
   }
 
   async function insertTextIntoBox(box, text) {
@@ -852,46 +860,9 @@
     selectEditorContents(root);
     dispatchPaste(root, want);
     await delay(150);
-    if (editorText(root).includes(want) || editorText(root).length >= Math.min(3, want.length)) {
-      if (isRepeatedCommentText(editorText(root), want)) {
-        clearCommentEditor(root);
-        document.execCommand("insertText", false, want);
-      }
-      return editorText(root).length >= Math.min(2, want.length);
-    }
-
-    clearCommentEditor(root);
-    selectEditorContents(root);
-    for (const ch of want) {
-      try {
-        document.execCommand("insertText", false, ch);
-      } catch {
-        root.dispatchEvent(
-          new InputEvent("beforeinput", {
-            bubbles: true,
-            cancelable: true,
-            composed: true,
-            inputType: "insertText",
-            data: ch
-          })
-        );
-        root.dispatchEvent(
-          new InputEvent("input", {
-            bubbles: true,
-            composed: true,
-            inputType: "insertText",
-            data: ch
-          })
-        );
-      }
-      await delay(18 + Math.floor(Math.random() * 35));
-    }
-    await delay(100);
-    if (isRepeatedCommentText(editorText(root), want)) {
-      clearCommentEditor(root);
-      document.execCommand("insertText", false, want);
-    }
-    return editorText(root).length >= Math.min(2, want.length);
+    const got = normalizeCommentText(editorText(root));
+    if (isRepeatedCommentText(got, want)) return false;
+    return got === want || (got.length > 0 && [...got].length === [...want].length);
   }
 
   function findCommentSubmitButton(box) {
@@ -928,7 +899,7 @@
     const root =
       box.closest?.('[data-lexical-editor="true"]') ||
       (box.getAttribute?.("contenteditable") === "true" ? box : box);
-    const want = String(text || "");
+    const want = normalizeCommentText(text);
 
     // Mark target so MAIN-world bridge can find the exact composer.
     document.querySelectorAll("[data-fbh-target]").forEach((n) => n.removeAttribute("data-fbh-target"));
@@ -946,7 +917,7 @@
     await delay(250);
     clearCommentEditor(root);
 
-    // Primary path: edit inside Facebook's own JS world (Lexical). One shot only.
+    // Primary path: MAIN world fills + submits only on exact text match.
     const mainResult = await sendMessage({
       type: "FILL_COMMENT_MAIN",
       text: want
@@ -956,25 +927,26 @@
       return true;
     }
 
-    // If MAIN partially filled / duplicated, wipe before any fallback.
-    if (editorText(root) || mainResult?.reason === "duplicate-blocked") {
-      clearCommentEditor(root);
+    // Do not stack more text after a partial/duplicate MAIN attempt.
+    clearCommentEditor(root);
+    if (mainResult?.reason === "duplicate-blocked" || mainResult?.reason === "mismatch") {
+      console.warn("[FB Helper] comment fill rejected", mainResult);
+      return false;
     }
 
-    // Fallback: isolated-world typing (single method chain, clears between attempts).
     const inserted = await insertTextIntoBox(root, want);
     if (!inserted) {
       console.warn("[FB Helper] comment fill failed", mainResult);
       return false;
     }
 
-    if (isRepeatedCommentText(editorText(root), want)) {
+    const got = normalizeCommentText(editorText(root));
+    if (isRepeatedCommentText(got, want) || (got && got !== want && [...got].length > [...want].length)) {
+      console.warn("[FB Helper] blocked bad comment text", got, "wanted", want);
       clearCommentEditor(root);
-      selectEditorContents(root);
-      document.execCommand("insertText", false, want);
+      return false;
     }
-    if (isRepeatedCommentText(editorText(root), want)) {
-      console.warn("[FB Helper] blocked duplicated comment text", editorText(root));
+    if (!got) {
       return false;
     }
 

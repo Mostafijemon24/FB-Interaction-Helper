@@ -12,6 +12,7 @@ import {
   listTokens,
   revokeToken,
   storageInfo,
+  tokenCount,
   touchToken,
   validateToken
 } from "./storage.js";
@@ -112,15 +113,25 @@ app.get("/admin", (_req, res) => res.sendFile(adminIndexPath));
 app.get("/admin/", (_req, res) => res.sendFile(adminIndexPath));
 app.use("/admin", express.static(path.join(__dirname, "public", "admin")));
 
-app.get("/api/health", (_req, res) => {
-  const store = storageInfo();
-  res.json({
-    ok: true,
-    tokenDays: TOKEN_DAYS,
-    appName: APP_NAME,
-    storage: store
-  });
-});
+app.get(
+  "/api/health",
+  asyncHandler(async (_req, res) => {
+    const store = storageInfo();
+    let tokens = { total: 0, active: 0 };
+    try {
+      tokens = await tokenCount();
+    } catch (err) {
+      console.error("[health] tokenCount failed", err.message);
+    }
+    res.json({
+      ok: true,
+      tokenDays: TOKEN_DAYS,
+      appName: APP_NAME,
+      storage: store,
+      tokens
+    });
+  })
+);
 
 app.post("/admin/api/session", (req, res) => {
   if (grantAdminIfKey(req, res) || isAdminAuthed(req)) {
