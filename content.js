@@ -1296,7 +1296,7 @@
   }
 
   function resetScrollQuota({ clearFails = true } = {}) {
-    const range = state.settings?.scrollsBeforeAction || [3, 4];
+    const range = state.settings?.scrollsBeforeAction || [2, 3];
     state.scrollsNeeded = randBetween(range[0], range[1]);
     state.scrollsSinceAction = 0;
     if (clearFails) state.socialFailStreak = 0;
@@ -1360,19 +1360,18 @@
       return null;
     };
 
-    // One action only per turn: scroll → react → scroll → comment → …
-    const order = [];
-    if (preferred === "comment") {
-      if (s.autoComment) order.push("comment");
-      if (s.autoLike) order.push("like");
-    } else {
-      if (s.autoLike) order.push("like");
-      if (s.autoComment) order.push("comment");
-    }
-    for (const action of order) {
-      const success = await runOne(action);
+    // Strict 1:1 when both ON — never steal a comment slot with a like fallback
+    // (that was causing ~5 reacts per 1 comment).
+    if (s.autoLike && s.autoComment) {
+      const only = preferred === "comment" ? "comment" : "like";
+      const success = await runOne(only);
       if (success) return success;
+      return { action: null, result: null, all: [], failures };
     }
+
+    const only = s.autoComment ? "comment" : "like";
+    const success = await runOne(only);
+    if (success) return success;
     return { action: null, result: null, all: [], failures };
   }
 
@@ -1402,7 +1401,7 @@
       if (plan === "scroll") {
         await autoScrollOnce();
       } else if (plan === "like" || plan === "comment" || plan === "social") {
-        await delay(randBetween(500, 900));
+        await delay(randBetween(200, 450));
         const success = await attemptSocial(plan === "comment" ? "comment" : "like");
         if (success?.result?.ok || (success?.all && success.all.length)) {
           justSocial = true;
@@ -1412,7 +1411,7 @@
         } else {
           state.socialFailStreak += 1;
           const why = (success?.failures || []).join(", ") || "no-target";
-          // Full 3–4 scroll cycle before the next social attempt (find fresh posts).
+          // Browse a short cycle, then retry the same missing action (keeps 1:1 balance).
           if (state.settings.autoScroll) {
             resetScrollQuota({ clearFails: false });
             await autoScrollOnce();
@@ -1439,8 +1438,8 @@
     if (state.dead || !state.running) return;
 
     const nextDelay = justSocial
-      ? state.settings.actionDelayMs || state.settings.likeDelayMs || [6000, 12000]
-      : state.settings.scrollDelayMs || [2500, 5500];
+      ? state.settings.actionDelayMs || state.settings.likeDelayMs || [3500, 7000]
+      : state.settings.scrollDelayMs || [1400, 2800];
 
     state.timer = schedule(tick, nextDelay);
   }
