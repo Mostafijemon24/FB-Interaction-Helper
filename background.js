@@ -373,24 +373,25 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         });
         const action = String(message.action || "like");
         const reaction = String(message.reaction || "like");
+        const excludeIds = Array.isArray(message.excludeIds) ? message.excludeIds : [];
         const [{ result } = {}] = await chrome.scripting.executeScript({
           target: { tabId },
           world: "MAIN",
-          func: (actionName, reactionName) => {
+          func: (actionName, reactionName, excluded) => {
             try {
               if (actionName === "comment") {
                 return window.__fbhFindClick
-                  ? window.__fbhFindClick("comment")
+                  ? window.__fbhFindClick("comment", excluded)
                   : { ok: false, reason: "bridge-missing" };
               }
               return window.__fbhReact
-                ? window.__fbhReact(reactionName)
+                ? window.__fbhReact(reactionName, excluded)
                 : { ok: false, reason: "bridge-missing" };
             } catch (err) {
               return { ok: false, reason: String(err?.message || err) };
             }
           },
-          args: [action, reaction]
+          args: [action, reaction, excludeIds]
         });
         sendResponse(result || { ok: false, reason: "no-result" });
       } catch (err) {

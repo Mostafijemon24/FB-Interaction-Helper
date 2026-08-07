@@ -23,6 +23,16 @@ npm start
 4. Copy the `fbh_...` token and send it to the user
 
 Tokens expire after **30 days** by default (`TOKEN_DAYS` in `.env`).
+They stay active until expiry or **Revoke** — not cleared by browser close.
+
+### Persistent storage (Render free)
+
+Set these in Render Environment (free Redis from [Upstash](https://console.upstash.com)):
+
+- `UPSTASH_REDIS_REST_URL`
+- `UPSTASH_REDIS_REST_TOKEN`
+
+Without them, tokens are signed (still validate after restart) and the admin UI keeps a browser backup, but the server file list can disappear on Render free restarts.
 
 ## API endpoints
 

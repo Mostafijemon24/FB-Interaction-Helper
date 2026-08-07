@@ -35,8 +35,26 @@ Deploy করলে Terminal লাগবে না। Admin শুধু ব্
 | `TOKEN_DAYS` | `30` |
 | `APP_NAME` | `FB Helper Admin` (optional) |
 | `APP_SUBTITLE` | `Generate 30-day API tokens for extension users` (optional) |
+| `UPSTASH_REDIS_REST_URL` | Upstash Redis REST URL (নিচে ধাপ ৪ব) |
+| `UPSTASH_REDIS_REST_TOKEN` | Upstash Redis REST token |
 
 → **Create Web Service**
+
+## ধাপ ৪ব — Upstash Redis (টোকেন ৩০ দিন সেভ রাখতে — জরুরি)
+
+Render **Free** ডিস্ক মুছে যায় (restart/sleep)। তাই টোকেন লিস্ট Upstash-এ রাখুন (ফ্রি):
+
+1. [https://console.upstash.com](https://console.upstash.com) → Sign up  
+2. **Create Database** → Redis → region কাছাকাছি → Create  
+3. **REST API** ট্যাব থেকে কপি করুন:
+   - `UPSTASH_REDIS_REST_URL`
+   - `UPSTASH_REDIS_REST_TOKEN`
+4. Render → আপনার service → **Environment** → দুটো key পেস্ট → **Save Changes** → Manual Deploy  
+
+চেক: `https://YOUR-APP.onrender.com/api/health`  
+`"storage":{"backend":"upstash-redis","durable":true}` দেখলে ঠিক আছে।
+
+এখন Generate করা টোকেন revoke না করা পর্যন্ত (বা expiry পর্যন্ত) অ্যাডমিন লিস্টে থাকবে — ব্রাউজার ক্লিয়ার বা Render restart-এও হারাবে না।
 
 ## Admin bookmark (one-time)
 
@@ -76,8 +94,10 @@ Terminal দরকার নেই।
 ## Free tier নোট
 
 - প্রথম রিকোয়েস্টে ৩০–৬০ সেকেন্ড delay হতে পারে (sleep থেকে জাগে)
-- Free tier-এ রিস্টার্ট হলে `tokens.json` মুছে যেতে পারে — গুরুত্বপূর্ণ প্রোডাকশনে **paid plan + disk** বা DB ব্যবহার করুন
+- **`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` সেট করুন** — না হলে Render restart-এ পুরনো ফাইল-ভিত্তিক লিস্ট মুছে যেতে পারে
+- Signed token + browser backup আছে, কিন্তু ক্লাউডে স্থায়ী স্টোরেজ = Upstash (ফ্রি)
 - Admin secret কখনো GitHub-এ কমিট করবেন না
+- Admin login: `/admin/?key=YOUR_ADMIN_SECRET` একবার খুলে bookmark রাখুন (কুকি ~৩০ দিন)
 
 ## দ্রুত চেক
 

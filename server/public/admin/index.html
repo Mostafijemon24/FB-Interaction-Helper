@@ -191,6 +191,7 @@
     </div>
     <script>
       const $ = (id) => document.getElementById(id);
+      const BACKUP_KEY = "fbh_admin_token_backup_v1";
 
       function showStatus(text, type = "ok") {
         const el = $("status");
@@ -200,6 +201,38 @@
 
       function fmt(ts) {
         return new Date(ts).toLocaleString();
+      }
+
+      function readBackup() {
+        try {
+          const raw = localStorage.getItem(BACKUP_KEY);
+          if (!raw) return [];
+          const parsed = JSON.parse(raw);
+          return Array.isArray(parsed?.tokens) ? parsed.tokens : [];
+        } catch {
+          return [];
+        }
+      }
+
+      function writeBackup(tokens) {
+        try {
+          localStorage.setItem(
+            BACKUP_KEY,
+            JSON.stringify({ savedAt: Date.now(), tokens: tokens || [] })
+          );
+        } catch {
+          // ignore quota / private mode
+        }
+      }
+
+      function mergeBackup(tokens) {
+        const map = new Map(readBackup().map((t) => [t.id, t]));
+        for (const t of tokens || []) {
+          if (t?.id) map.set(t.id, t);
+        }
+        const merged = [...map.values()];
+        writeBackup(merged);
+        return merged;
       }
 
       async function ensureSession() {
@@ -246,6 +279,7 @@
           meta.subtitle || `Generate ${meta.tokenDays || 30}-day API tokens for extension users`;
         document.title = `${meta.appName || "FB Helper Admin"} · Admin`;
         if (meta.tokenDays) $("days").value = meta.tokenDays;
+        return meta;
       }
 
       function getServerUrl() {
@@ -310,21 +344,22 @@
           );
       }
 
-      async function loadTokens() {
-        const data = await api("/admin/api/tokens");
-        const rows = data.tokens || [];
+      function renderRows(rows) {
         $("rows").innerHTML = rows.length
           ? rows
               .map((t) => {
+                const status =
+                  t.status ||
+                  (t.revoked ? "revoked" : Date.now() > t.expiresAt ? "expired" : "active");
                 const actions =
-                  t.status === "active"
+                  status === "active"
                     ? `<button class="secondary" type="button" data-revoke="${t.id}">Revoke</button>`
                     : `<button class="danger" type="button" data-clear="${t.id}">Clear</button>`;
                 return `<tr>
                   <td class="token">${t.token}</td>
                   <td>${t.label || "—"}</td>
                   <td>${fmt(t.expiresAt)}</td>
-                  <td><span class="badge ${t.status}">${t.status}</span></td>
+                  <td><span class="badge ${status}">${status}</span></td>
                   <td><div class="row-actions">${actions}</div></td>
                 </tr>`;
               })
@@ -332,14 +367,52 @@
           : `<tr><td colspan="5" style="color:#94a3b8;text-align:center">No tokens yet. Generate one above.</td></tr>`;
       }
 
+      async function restoreFromBackupIfNeeded(serverTokens) {
+        const backup = readBackup();
+        if (!backup.length) return serverTokens || [];
+        if ((serverTokens || []).length > 0) {
+          mergeBackup(serverTokens);
+          return serverTokens;
+        }
+        // Server empty (common after Render free restart) — restore backup.
+        const result = await api("/admin/api/tokens/import", {
+          method: "POST",
+          body: JSON.stringify({ tokens: backup })
+        });
+        const data = await api("/admin/api/tokens");
+        showStatus(
+          `Restored ${result.added || 0} token(s) from browser backup. Total: ${result.total || 0}.`,
+          "ok"
+        );
+        return data.tokens || [];
+      }
+
+      async function loadTokens() {
+        const data = await api("/admin/api/tokens");
+        let rows = data.tokens || [];
+        rows = await restoreFromBackupIfNeeded(rows);
+        mergeBackup(rows);
+        renderRows(rows);
+        return { rows, storage: data.storage };
+      }
+
       async function boot() {
         try {
           await ensureSession();
-          await loadMeta();
+          const meta = await loadMeta();
           $("loginCard").hidden = true;
           $("mainPanel").hidden = false;
-          await loadTokens();
-          showStatus("Ready — generate token and share with users.", "ok");
+          const { storage } = await loadTokens();
+          const backend = storage?.backend || meta?.storage?.backend || "file";
+          const durable = storage?.durable ?? meta?.storage?.durable;
+          if (durable) {
+            showStatus(`Ready — tokens stored durably (${backend}).`, "ok");
+          } else {
+            showStatus(
+              "Ready — browser backup ON. For Render free, add Upstash Redis env vars so tokens survive restarts.",
+              "ok"
+            );
+          }
         } catch (e) {
           $("loginCard").hidden = false;
           $("mainPanel").hidden = true;
@@ -378,6 +451,17 @@
             })
           });
           renderCreatedToken(data);
+          mergeBackup([
+            {
+              id: data.id,
+              token: data.token,
+              label: data.label,
+              createdAt: data.createdAt,
+              expiresAt: data.expiresAt,
+              revoked: false,
+              lastUsedAt: null
+            }
+          ]);
           showStatus("Token created — share with user.", "ok");
           await loadTokens();
         } catch (e) {

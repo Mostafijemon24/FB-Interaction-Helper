@@ -3,9 +3,9 @@
  *
  * Rules:
  * 1. Max 1 like per post, max 1 comment per post (tracked by post id).
- * 2. Never blast every post — random skip / random target.
- * 3. Never like+comment the same post in one turn; separate turns only.
- * 4. Scroll several times first, then maybe like OR comment.
+ * 2. Never re-engage a post already liked OR commented (shared interacted set).
+ * 3. Pattern: scroll 3–4 → react OR comment (one action) → scroll 3–4 → alternate.
+ * 4. Never like+comment in the same turn.
  * 5. One orchestrator loop (no parallel like+comment spam).
  */
 
@@ -17,6 +17,7 @@
     settings: null,
     liked: new Set(),
     commented: new Set(),
+    interacted: new Set(),
     scrollsSinceAction: 0,
     scrollsNeeded: 3,
     lastActionAt: 0,
@@ -110,21 +111,56 @@
       return simpleHash(`${aria}|${text}|${el?.tagName || ""}`);
     }
 
+    const stored = article.getAttribute("data-fbh-post-id");
+    if (stored) return stored;
+
     const link = article.querySelector(
       'a[href*="/posts/"], a[href*="story_fbid"], a[href*="/permalink/"], a[href*="/videos/"], a[href*="pfbid"], a[href*="/reel/"]'
     );
     if (link?.href) {
       try {
         const u = new URL(link.href, location.origin);
-        return u.origin + u.pathname;
+        const id = u.origin + u.pathname;
+        article.setAttribute("data-fbh-post-id", id);
+        return id;
       } catch {
-        return link.href.split("?")[0];
+        const id = link.href.split("?")[0];
+        article.setAttribute("data-fbh-post-id", id);
+        return id;
       }
     }
 
-    const text = (article.innerText || "").replace(/\s+/g, " ").trim().slice(0, 160);
-    if (text) return simpleHash(text);
-    return simpleHash(article.outerHTML.slice(0, 240));
+    const strong = article.querySelector('strong, h2, h3, a[role="link"] span');
+    const author = (strong?.textContent || "").replace(/\s+/g, " ").trim().slice(0, 40);
+    const text = (article.innerText || "").replace(/\s+/g, " ").trim().slice(0, 120);
+    const id = text || author ? simpleHash(`${author}|${text}`) : simpleHash(article.outerHTML.slice(0, 240));
+    article.setAttribute("data-fbh-post-id", id);
+    return id;
+  }
+
+  function excludeIds() {
+    return [...state.interacted, ...state.liked, ...state.commented];
+  }
+
+  function rememberPost(id, action, el) {
+    if (!id) return;
+    state.interacted.add(id);
+    if (action === "like") state.liked.add(id);
+    if (action === "comment") state.commented.add(id);
+    const article = getArticle(el);
+    if (article) {
+      article.setAttribute("data-fbh-acted", "1");
+      article.setAttribute("data-fbh-post-id", id);
+      if (action === "like") article.setAttribute("data-fbh-liked", "1");
+      if (action === "comment") article.setAttribute("data-fbh-commented", "1");
+    }
+  }
+
+  function alreadyInteracted(el) {
+    const article = getArticle(el);
+    if (article?.getAttribute("data-fbh-acted") === "1") return true;
+    const id = getPostId(el);
+    return Boolean(id && state.interacted.has(id));
   }
 
   function describePost(el) {
@@ -560,16 +596,18 @@
   function eligibleLikes() {
     return findLikeButtons().filter((btn) => {
       if (!inViewport(btn, 1.6)) return false;
+      if (alreadyInteracted(btn)) return false;
       const id = getPostId(btn);
-      return id && !state.liked.has(id);
+      return id && !state.liked.has(id) && !state.interacted.has(id);
     });
   }
 
   function eligibleCommentTargets() {
     const openBoxes = findCommentBoxes().filter((box) => {
       if (!inViewport(box, 1.8)) return false;
+      if (alreadyInteracted(box)) return false;
       const id = getPostId(box);
-      return id && !state.commented.has(id);
+      return id && !state.commented.has(id) && !state.interacted.has(id);
     });
     if (openBoxes.length) {
       return openBoxes.map((box) => ({ kind: "box", el: box, id: getPostId(box) }));
@@ -578,8 +616,9 @@
     return findCommentButtons()
       .filter((btn) => {
         if (!inViewport(btn, 1.8)) return false;
+        if (alreadyInteracted(btn)) return false;
         const id = getPostId(btn);
-        return id && !state.commented.has(id);
+        return id && !state.commented.has(id) && !state.interacted.has(id);
       })
       .map((btn) => ({ kind: "button", el: btn, id: getPostId(btn) }));
   }
@@ -945,17 +984,19 @@
     }
 
     const reaction = pickReactionType();
+    const excluded = excludeIds();
 
     // Primary: MAIN-world structural finder (language-independent).
     const main = await sendMessage({
       type: "FIND_CLICK_MAIN",
       action: "like",
-      reaction
+      reaction,
+      excludeIds: excluded
     });
 
     if (main?.ok) {
-      const id = `react-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      state.liked.add(id);
+      const id = main.postId || `react-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      rememberPost(id, "like");
       const author = "Feed post";
       const snippet = main.label || REACTION_DEFS[main.reaction]?.label || "Reacted";
       await recordActivity({
@@ -999,13 +1040,13 @@
     }
 
     const id = getPostId(target);
-    if (!id || state.liked.has(id)) {
+    if (!id || state.liked.has(id) || state.interacted.has(id)) {
       return { ok: false, reason: "already-liked", found: allLikeButtons.length, eligible: pool.length };
     }
 
     const info = describePost(target);
     const applied = await applyReaction(target, reaction);
-    state.liked.add(id);
+    rememberPost(id, "like", target);
     markPostBadge(target, "like", applied.reaction);
     await recordActivity({
       id,
@@ -1029,23 +1070,32 @@
   }
 
   async function openCommentComposer(fromEl) {
-    const mainClick = await sendMessage({ type: "FIND_CLICK_MAIN", action: "comment" });
-    await delay(randBetween(1000, 1600));
-    let box = await waitForCommentBox(document, 5500);
-    if (box) return box;
+    let mainClick = null;
+    let mainPostId = null;
 
     if (fromEl) {
       const article = getArticle(fromEl) || fromEl;
       dispatchHumanClick(fromEl);
       await delay(1000);
-      box = await waitForCommentBox(article, 4000);
-      if (box) return box;
+      const box = await waitForCommentBox(article, 4000);
+      if (box) return { box, postId: getPostId(fromEl) || getPostId(box) };
+    } else {
+      mainClick = await sendMessage({
+        type: "FIND_CLICK_MAIN",
+        action: "comment",
+        excludeIds: excludeIds()
+      });
+      mainPostId = mainClick?.postId || null;
+      await delay(randBetween(1000, 1600));
+      let box = await waitForCommentBox(document, 5500);
+      if (box) return { box, postId: mainPostId || getPostId(box) };
     }
 
     const placeholders = [
       ...document.querySelectorAll('[role="button"], [aria-label], div[contenteditable="true"]')
     ].filter((el) => {
       if (!visible(el)) return false;
+      if (alreadyInteracted(el)) return false;
       const label = labelOf(el).toLowerCase();
       return (
         isCommentOpenControl(el) ||
@@ -1056,14 +1106,17 @@
     for (const ph of placeholders.slice(0, 5)) {
       dispatchHumanClick(ph);
       await delay(900);
-      box = await waitForCommentBox(getArticle(ph) || document, 3500);
-      if (box) return box;
+      const box = await waitForCommentBox(getArticle(ph) || document, 3500);
+      if (box) return { box, postId: getPostId(ph) || getPostId(box) };
     }
 
     const active = document.activeElement;
-    if (active && isCommentComposer(active)) return active;
+    if (active && isCommentComposer(active)) {
+      return { box: active, postId: mainPostId || getPostId(active) };
+    }
     if (!mainClick?.ok) console.warn("[FB Helper] comment open failed", mainClick);
-    return waitForCommentBox(document, 3000);
+    const late = await waitForCommentBox(document, 3000);
+    return late ? { box: late, postId: mainPostId || getPostId(late) } : null;
   }
 
   async function doCommentOnce(text, { forced = false } = {}) {
@@ -1074,7 +1127,9 @@
       if (!chance(commentProb)) return { ok: false, reason: "skipped", found: 0 };
     }
 
-    let box = await openCommentComposer(null);
+    let opened = await openCommentComposer(null);
+    let box = opened?.box || null;
+    let trackedId = opened?.postId || null;
     let info = { author: "Feed post", snippet: "Comment", url: location.href };
 
     if (!box) {
@@ -1082,15 +1137,18 @@
       if (!pool.length) {
         pool = findCommentButtons()
           .filter((btn) => {
+            if (alreadyInteracted(btn)) return false;
             const id = getPostId(btn);
-            return id && !state.commented.has(id);
+            return id && !state.commented.has(id) && !state.interacted.has(id);
           })
           .slice(0, 8)
           .map((btn) => ({ kind: "button", el: btn, id: getPostId(btn) }));
       }
       for (const target of pool.slice(0, 3)) {
-        box = await openCommentComposer(target.el);
+        opened = await openCommentComposer(target.el);
+        box = opened?.box || null;
         if (box) {
+          trackedId = target.id || opened?.postId || getPostId(target.el);
           info = describePost(target.el);
           break;
         }
@@ -1122,6 +1180,11 @@
       };
     }
 
+    const id = trackedId || getPostId(box);
+    if (id && (state.commented.has(id) || state.interacted.has(id))) {
+      return { ok: false, reason: "already-commented", found, eligible: 0 };
+    }
+
     const typed = await typeAndSubmitComment(box, text);
     if (!typed) {
       return {
@@ -1132,15 +1195,18 @@
       };
     }
 
-    const id = getPostId(box) || `comment-${Date.now()}`;
-    state.commented.add(id);
+    const finalId = id || getPostId(box);
+    if (!finalId) {
+      return { ok: false, reason: "no-post-id", found, detail: "Could not identify post after comment" };
+    }
+    rememberPost(finalId, "comment", box);
     markPostBadge(box, "comment");
     await recordActivity({
-      id,
+      id: finalId,
       action: "comment",
       author: info.author,
       snippet: info.snippet,
-      url: info.url || id,
+      url: info.url || finalId,
       commentText: text
     });
     return {
@@ -1162,9 +1228,8 @@
   }
 
   /**
-   * All three can stay ON together:
-   * Auto-Scroll browses 3–4 steps, then Auto-React / Auto-Comment runs.
-   * Scroll never blocks like/comment — it only comes first.
+   * Scroll 3–4 steps → one social action (react OR comment) → scroll again → alternate.
+   * Never runs like + comment in the same turn.
    */
   function pickPlan() {
     const s = state.settings;
@@ -1195,38 +1260,28 @@
 
   async function attemptSocial(preferred) {
     const s = state.settings;
-    const results = [];
 
     const runOne = async (action) => {
       if (action === "like" && s.autoLike) {
         const result = await doLikeOnce({ forced: true });
         if (result?.ok) {
-          results.push({ action: "like", result });
           state.lastSocial = "like";
-          return true;
+          return { action: "like", result, all: [{ action: "like", result }] };
         }
+        return null;
       }
       if (action === "comment" && s.autoComment) {
         const result = await doCommentOnce(s.commentText || "Nice!", { forced: true });
         if (result?.ok) {
-          results.push({ action: "comment", result });
           state.lastSocial = "comment";
-          return true;
+          return { action: "comment", result, all: [{ action: "comment", result }] };
         }
+        return null;
       }
-      return false;
+      return null;
     };
 
-    // Full auto: after scrolls, do BOTH react + comment (different posts) when both are ON.
-    if (s.autoLike && s.autoComment) {
-      const first = preferred === "comment" ? "comment" : "like";
-      const second = first === "like" ? "comment" : "like";
-      await runOne(first);
-      await delay(randBetween(900, 1600));
-      await runOne(second);
-      return results.length ? { action: results[results.length - 1].action, result: results[results.length - 1].result, all: results } : null;
-    }
-
+    // One action only per turn: scroll → react → scroll → comment → …
     const order = [];
     if (preferred === "comment") {
       if (s.autoComment) order.push("comment");
@@ -1236,9 +1291,8 @@
       if (s.autoComment) order.push("comment");
     }
     for (const action of order) {
-      if (await runOne(action)) {
-        return { action, result: results[0].result, all: results };
-      }
+      const success = await runOne(action);
+      if (success) return success;
     }
     return null;
   }
