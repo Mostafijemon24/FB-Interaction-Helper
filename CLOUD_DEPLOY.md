@@ -34,6 +34,7 @@ Deploy করলে Terminal লাগবে না। Admin শুধু ব্
 | `ADMIN_SECRET` | নিজের শক্ত পাসওয়ার্ড (যেমন `MyAdminKey2026!`) |
 | `TOKEN_SECRET` | আলাদা স্থায়ী সিক্রেট (একবার সেট করে আর বদলাবেন না) |
 | `TOKEN_DAYS` | `30` |
+| `TOKEN_MAX_DEVICES` | `1` (একটা টোকেন কত ডিভাইসে চলবে — ডিফল্ট) |
 | `APP_NAME` | `FB Helper Admin` (optional) |
 | `APP_SUBTITLE` | `Generate 30-day API tokens for extension users` (optional) |
 | `UPSTASH_REDIS_REST_URL` | Upstash Redis REST URL (নিচে ধাপ ৪ব) |
@@ -82,9 +83,18 @@ https://fb-helper-license.onrender.com
    `https://YOUR-APP.onrender.com/admin/`
 2. **API base URL** = আপনার Render URL  
 3. **Admin secret** = Render-এ সেট করা `ADMIN_SECRET`  
-4. **Generate token** → `fbh_...` কপি → ইউজারকে দিন  
+4. **Days** (কত দিন চলবে) + **Users** (কত ডিভাইসে চলবে) সেট করুন  
+5. **Generate token** → `fbh_...` কপি → ইউজারকে দিন  
 
 Terminal দরকার নেই।
+
+### টোকেন শেয়ার আটকানো
+
+টেবিলে প্রতিটি টোকেনের পাশে `used/max` দেখাবে — অর্থাৎ কত ডিভাইস ব্যবহার করছে।
+
+- সংখ্যার ঘরটি বদলে যেকোনো সময় লিমিট বাড়ানো/কমানো যায়
+- **Free** চাপলে বাঁধা ডিভাইস ছেড়ে দেয় (ইউজার নতুন পিসি/রিইনস্টলে আবার Connect করতে পারবে)
+- লিমিট পূর্ণ হলে নতুন কেউ ওই টোকেন দিয়ে Connect করতে পারবে না
 
 ## ধাপ ৬ — ইউজার এক্সটেনশন Connect
 

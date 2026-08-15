@@ -33,37 +33,6 @@ function inferScrollSpeed(settings) {
   return 5;
 }
 
-const REACTION_OPTIONS = ["like", "love", "care", "haha", "wow", "sad", "angry"];
-const REACTION_LABELS = {
-  like: "👍 Like",
-  love: "❤️ Love",
-  care: "🤗 Care",
-  haha: "😆 Haha",
-  wow: "😮 Wow",
-  sad: "😢 Sad",
-  angry: "😡 Angry"
-};
-
-function selectedReactions() {
-  const picked = [...document.querySelectorAll("#reactionGrid input:checked")].map(
-    (el) => el.value
-  );
-  return picked.filter((v) => REACTION_OPTIONS.includes(v));
-}
-
-function setSelectedReactions(list) {
-  const chosen = Array.isArray(list) && list.length ? list : ["like", "love"];
-  for (const input of document.querySelectorAll("#reactionGrid input")) {
-    input.checked = chosen.includes(input.value);
-  }
-  syncReactionHint();
-}
-
-function syncReactionHint() {
-  const n = selectedReactions().length;
-  $("reactionHint").textContent = n ? `${n} selected` : "pick at least 1";
-}
-
 function syncScrollSpeedLabel() {
   const level = clampScrollSpeed($("scrollSpeed").value);
   $("scrollSpeed").value = String(level);
@@ -91,11 +60,12 @@ async function getLicense() {
     valid: true,
     expiresAt: license.expiresAt,
     daysLeft: Math.ceil((license.expiresAt - Date.now()) / (24 * 60 * 60 * 1000)),
-    label: license.label || ""
+    label: license.label || "",
+    seats: license.seats || null
   };
 }
 
-async function saveLocalLicense({ apiUrl, token, expiresAt, daysLeft, label }) {
+async function saveLocalLicense({ apiUrl, token, expiresAt, daysLeft, label, seats }) {
   await chrome.storage.local.set({
     [API_URL_KEY]: normalizeApiUrl(apiUrl),
     [LICENSE_KEY]: {
@@ -103,7 +73,9 @@ async function saveLocalLicense({ apiUrl, token, expiresAt, daysLeft, label }) {
       expiresAt,
       daysLeft,
       label: label || "",
-      activatedAt: Date.now()
+      seats: seats || null,
+      activatedAt: Date.now(),
+      lastVerifiedAt: Date.now()
     }
   });
 }
@@ -114,7 +86,8 @@ async function clearLocalLicense() {
     autoLike: false,
     autoComment: false,
     autoScroll: false,
-    keepOnline: false
+    keepOnline: false,
+    autoRefresh: false
   });
   chrome.runtime.sendMessage({ type: "LOGOUT_LICENSE" }).catch(() => {});
 }
@@ -142,23 +115,51 @@ async function wakeServer(apiUrl) {
   if (!res.ok) throw new Error("License server not ready");
 }
 
+async function getDeviceId() {
+  const res = await chrome.runtime.sendMessage({ type: "GET_DEVICE_ID" });
+  return res?.deviceId || "";
+}
+
 async function activateOnServer(apiUrl, token) {
   const res = await fetch(`${apiUrl}/api/auth/activate`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token }),
+    // The seat is claimed for this browser profile, so one token cannot be
+    // shared with more users than the admin allowed.
+    body: JSON.stringify({ token, deviceId: await getDeviceId() }),
     signal: AbortSignal.timeout(30000)
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    return { valid: false, reason: data.reason || data.error || "invalid" };
+    return { valid: false, reason: data.reason || data.error || "invalid", seats: data.seats };
   }
   return {
     valid: true,
     expiresAt: data.expiresAt,
     daysLeft: data.daysLeft,
-    label: data.label || ""
+    label: data.label || "",
+    seats: data.seats || null
   };
+}
+
+function licenseErrorMessage(result) {
+  const seats = result?.seats;
+  switch (result?.reason) {
+    case "expired":
+      return "Token expired. Ask admin for a new one.";
+    case "invalid":
+      return "Invalid token. Admin panel থেকে নতুন token generate করুন।";
+    case "revoked":
+      return "This token was revoked by the admin.";
+    case "seat-limit":
+      return seats
+        ? `Token already in use on ${seats.used}/${seats.max} device(s). Ask admin to free a slot or raise the limit.`
+        : "Token already in use on all allowed devices. Ask admin for a slot.";
+    case "device-required":
+      return "Update the extension — this license server needs a device id.";
+    default:
+      return result?.reason || "Connection failed.";
+  }
 }
 
 function normalizeApiUrl(raw) {
@@ -175,8 +176,12 @@ function setLocked(reason) {
   $("licenseBadge").className = "badge warn";
   $("licenseInfo").textContent =
     reason === "expired"
-      ? "Plan expired. Enter a new 30-day token to continue."
-      : "Enter your 30-day API token to unlock automation.";
+      ? "Plan expired. Enter a new token to continue."
+      : reason === "seat-limit"
+        ? "This token is already used on all allowed devices."
+        : reason === "offline-grace"
+          ? "License server unreachable for too long. Reconnect to continue."
+          : "Enter your API token to unlock automation.";
   $("licenseForm").hidden = false;
   $("licenseConnected").hidden = true;
   $("apiToken").value = "";
@@ -189,20 +194,31 @@ function setActive(license) {
   $("appPanel").removeAttribute("disabled");
   $("licenseBadge").textContent = `${license.daysLeft}d left`;
   $("licenseBadge").className = "badge ok";
+  const seats = license.seats
+    ? ` · device ${license.seats.used}/${license.seats.max}`
+    : "";
   $("licenseInfo").textContent = `Active until ${fmtDate(license.expiresAt)}${
     license.label ? ` · ${license.label}` : ""
-  }`;
+  }${seats}`;
   $("licenseForm").hidden = true;
   $("licenseConnected").hidden = false;
 }
 
 async function refreshLicenseUi() {
   const license = await getLicense();
-  if (license.valid) {
-    setActive(license);
-  } else {
+  if (!license.valid) {
     setLocked(license.reason);
+    return;
   }
+  // The worker knows about revokes, seat conflicts and stale offline sessions.
+  const verdict = await chrome.runtime
+    .sendMessage({ type: "CHECK_LICENSE" })
+    .catch(() => null);
+  if (verdict && verdict.valid === false) {
+    setLocked(verdict.reason);
+    return;
+  }
+  setActive(verdict?.seats ? { ...license, seats: verdict.seats } : license);
 }
 
 async function ensureHostPermission(apiUrl) {
@@ -225,8 +241,10 @@ async function load() {
   $("autoComment").checked = !!s.autoComment;
   $("autoScroll").checked = !!s.autoScroll;
   $("keepOnline").checked = !!s.keepOnline;
+  $("autoRefresh").checked = !!s.autoRefresh;
   $("commentText").value = s.commentText || "";
   $("keepAliveMinutes").value = s.keepAliveMinutes ?? 8;
+  $("refreshMinutes").value = s.refreshMinutes ?? 15;
 
   const [likeMin, likeMax] = s.likeDelayMs || [3500, 7000];
   const [commentMin, commentMax] = s.commentDelayMs || [3500, 7000];
@@ -236,7 +254,6 @@ async function load() {
   $("commentMax").value = commentMax;
   $("scrollSpeed").value = String(inferScrollSpeed(s));
   syncScrollSpeedLabel();
-  setSelectedReactions(s.reactions || ["like", "love"]);
   await renderActivityLog();
 }
 
@@ -255,12 +272,6 @@ async function save() {
   const scrollSpeed = clampScrollSpeed($("scrollSpeed").value);
   const scroll = scrollPreset(scrollSpeed);
 
-  const reactions = selectedReactions();
-  if (!reactions.length) {
-    setStatus("Select at least one reaction.", "bad");
-    return;
-  }
-
   const likeDelayMs = [
     Math.max(1000, Number($("likeMin").value) || 3500),
     Math.max(1000, Number($("likeMax").value) || 7000)
@@ -269,7 +280,7 @@ async function save() {
     Math.max(1000, Number($("commentMin").value) || 3500),
     Math.max(1000, Number($("commentMax").value) || 7000)
   ];
-  // Pace after each react/comment — keep in sync so 1:1 cadence stays snappy.
+  // Pace after each like/comment — keep in sync so 1:1 cadence stays snappy.
   const actionDelayMs = [
     Math.min(likeDelayMs[0], commentDelayMs[0]),
     Math.min(likeDelayMs[1], commentDelayMs[1])
@@ -280,8 +291,9 @@ async function save() {
     autoComment: $("autoComment").checked,
     autoScroll: $("autoScroll").checked,
     keepOnline: $("keepOnline").checked,
+    autoRefresh: $("autoRefresh").checked,
+    refreshMinutes: Math.min(240, Math.max(1, Number($("refreshMinutes").value) || 15)),
     commentText: $("commentText").value.trim() || "Nice!",
-    reactions,
     keepAliveMinutes: Math.max(1, Number($("keepAliveMinutes").value) || 8),
     likeDelayMs,
     commentDelayMs,
@@ -311,7 +323,7 @@ async function save() {
   );
 
   setStatus(
-    "Full auto: scroll 2–3 → react → scroll 2–3 → comment (1:1). Leave facebook.com open.",
+    "Full auto: scroll 2–3 → like → scroll 2–3 → comment (1:1). Leave facebook.com open.",
     "ok"
   );
 }
@@ -321,7 +333,10 @@ async function startFullAuto() {
   $("autoLike").checked = true;
   $("autoComment").checked = true;
   $("autoScroll").checked = true;
-  // Faster defaults for balanced react/comment cadence.
+  // Keeps running when the feed runs out of fresh posts.
+  $("autoRefresh").checked = true;
+  if (!Number($("refreshMinutes").value)) $("refreshMinutes").value = "15";
+  // Faster defaults for balanced like/comment cadence.
   $("scrollSpeed").value = "4";
   syncScrollSpeedLabel();
   $("likeMin").value = "3500";
@@ -329,8 +344,22 @@ async function startFullAuto() {
   $("commentMin").value = "3500";
   $("commentMax").value = "7000";
   if (!$("commentText").value.trim()) $("commentText").value = "Nice!";
-  if (!selectedReactions().length) setSelectedReactions(["like", "love"]);
   await save();
+}
+
+async function refreshNow() {
+  if (!(await ensureLicensed())) return;
+  const res = await chrome.runtime.sendMessage({ type: "REFRESH_TABS_NOW" });
+  if (res?.ok) {
+    setStatus(`Refreshed ${res.refreshed} Facebook tab(s).`, "ok");
+    return;
+  }
+  setStatus(
+    res?.reason === "no-tab"
+      ? "Open a facebook.com tab first."
+      : "Could not refresh — reload the Facebook tab, then retry.",
+    "bad"
+  );
 }
 
 async function runOnce(action) {
@@ -366,10 +395,7 @@ function formatRunResult(action, res) {
   if (res.ok) {
     const who = res.author ? ` · ${res.author}` : "";
     const snip = res.snippet ? ` — ${String(res.snippet).slice(0, 60)}` : "";
-    if (action === "like") {
-      const react = REACTION_LABELS[res.reaction] || res.label || "Like";
-      return `✓ ${react}${who}${snip}`;
-    }
+    if (action === "like") return `✓ 👍 Liked${who}${snip}`;
     if (action === "comment") return `✓ Commented${who}${snip}`;
     return `✓ ${action} done.`;
   }
@@ -394,7 +420,7 @@ function formatRunResult(action, res) {
         ? `Comment failed: ${res.detail}`
         : "Comment button clicked, but composer did not open — scroll to a normal post and retry.";
     case "already-liked":
-      return "That post was already reacted this session — try another post.";
+      return "That post was already liked this session — try another post.";
     case "already-commented":
       return "That post was already commented this session — try another post.";
     default:
@@ -426,10 +452,7 @@ async function renderActivityLog() {
         hour: "2-digit",
         minute: "2-digit"
       });
-      const tag =
-        item.action === "comment"
-          ? "Commented"
-          : REACTION_LABELS[item.reaction] || "Liked";
+      const tag = item.action === "comment" ? "Commented" : "👍 Liked";
       const comment =
         item.action === "comment" && item.commentText
           ? `<div class="activity-comment">💬 ${escapeText(item.commentText)}</div>`
@@ -486,13 +509,7 @@ async function activateToken() {
     const result = await activateOnServer(apiUrl, token);
 
     if (!result.valid) {
-      const msg =
-        result.reason === "expired"
-          ? "Token expired. Ask admin for a new one."
-          : result.reason === "invalid"
-            ? "Invalid token. Admin panel থেকে নতুন token generate করুন।"
-            : result.reason || "Connection failed.";
-      setStatus(msg, "bad");
+      setStatus(licenseErrorMessage(result), "bad");
       return;
     }
 
@@ -501,7 +518,8 @@ async function activateToken() {
       token,
       expiresAt: result.expiresAt,
       daysLeft: result.daysLeft,
-      label: result.label
+      label: result.label,
+      seats: result.seats
     });
 
     await refreshLicenseUi();
@@ -529,7 +547,10 @@ $("fullAuto").addEventListener("click", () => {
 });
 
 $("scrollSpeed").addEventListener("input", syncScrollSpeedLabel);
-$("reactionGrid").addEventListener("change", syncReactionHint);
+
+$("refreshNow").addEventListener("click", () => {
+  refreshNow().catch((err) => setStatus(String(err.message || err), "bad"));
+});
 
 $("likeOnce").addEventListener("click", () => runOnce("like"));
 $("commentOnce").addEventListener("click", () => runOnce("comment"));

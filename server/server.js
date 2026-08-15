@@ -5,16 +5,18 @@ import express from "express";
 import path from "path";
 import { fileURLToPath } from "url";
 import {
+  authorizeToken,
   clearRevokedTokens,
   createToken,
+  DEFAULT_MAX_DEVICES,
   deleteToken,
   importTokens,
   listTokens,
+  releaseDevice,
   revokeToken,
+  setTokenLimit,
   storageInfo,
-  tokenCount,
-  touchToken,
-  validateToken
+  tokenCount
 } from "./storage.js";
 
 dotenv.config();
@@ -98,8 +100,32 @@ async function serializeTokens() {
     expiresAt: t.expiresAt,
     revoked: t.revoked,
     lastUsedAt: t.lastUsedAt,
+    maxDevices: t.maxDevices,
+    devices: t.devices.map((d) => ({
+      id: d.id,
+      firstSeenAt: d.firstSeenAt,
+      lastSeenAt: d.lastSeenAt,
+      agent: d.agent || ""
+    })),
     status: t.revoked ? "revoked" : Date.now() > t.expiresAt ? "expired" : "active"
   }));
+}
+
+/** One device = one seat. Sent by the extension on activate and re-check. */
+function deviceFrom(req) {
+  return {
+    deviceId: String(req.body?.deviceId || "").trim(),
+    agent: String(req.body?.agent || req.headers["user-agent"] || "").trim()
+  };
+}
+
+async function handleAuth(req, res) {
+  const token = String(req.body?.token || "").trim();
+  const result = await authorizeToken(token, deviceFrom(req));
+  if (!result.valid) {
+    return res.status(401).json(result);
+  }
+  res.json(result);
 }
 
 function asyncHandler(fn) {
@@ -126,6 +152,7 @@ app.get(
     res.json({
       ok: true,
       tokenDays: TOKEN_DAYS,
+      maxDevices: DEFAULT_MAX_DEVICES,
       appName: APP_NAME,
       storage: store,
       tokens
@@ -148,6 +175,7 @@ app.get(
       appName: APP_NAME,
       subtitle: APP_SUBTITLE,
       tokenDays: TOKEN_DAYS,
+      maxDevices: DEFAULT_MAX_DEVICES,
       storage: storageInfo()
     });
   })
@@ -167,15 +195,43 @@ app.post(
   asyncHandler(async (req, res) => {
     const label = String(req.body?.label || "").trim();
     const days = Math.max(1, Number(req.body?.days) || TOKEN_DAYS);
-    const entry = await createToken({ label, days });
+    const maxDevices = Number(req.body?.maxDevices) || DEFAULT_MAX_DEVICES;
+    const entry = await createToken({ label, days, maxDevices });
     res.json({
       id: entry.id,
       token: entry.token,
       label: entry.label,
       createdAt: entry.createdAt,
       expiresAt: entry.expiresAt,
+      maxDevices: entry.maxDevices,
       days
     });
+  })
+);
+
+app.patch(
+  "/admin/api/tokens/:id/limit",
+  requireAdminPanel,
+  asyncHandler(async (req, res) => {
+    const entry = await setTokenLimit(req.params.id, req.body?.maxDevices);
+    if (!entry) return res.status(404).json({ error: "Token not found" });
+    res.json({
+      ok: true,
+      id: entry.id,
+      maxDevices: entry.maxDevices,
+      devices: entry.devices.length
+    });
+  })
+);
+
+app.delete(
+  "/admin/api/tokens/:id/devices",
+  requireAdminPanel,
+  asyncHandler(async (req, res) => {
+    const deviceId = String(req.query?.deviceId || "").trim();
+    const entry = await releaseDevice(req.params.id, deviceId);
+    if (!entry) return res.status(404).json({ error: "Token not found" });
+    res.json({ ok: true, id: entry.id, devices: entry.devices.length });
   })
 );
 
@@ -228,15 +284,38 @@ app.post(
   asyncHandler(async (req, res) => {
     const label = String(req.body?.label || "").trim();
     const days = Math.max(1, Number(req.body?.days) || TOKEN_DAYS);
-    const entry = await createToken({ label, days });
+    const maxDevices = Number(req.body?.maxDevices) || DEFAULT_MAX_DEVICES;
+    const entry = await createToken({ label, days, maxDevices });
     res.json({
       id: entry.id,
       token: entry.token,
       label: entry.label,
       createdAt: entry.createdAt,
       expiresAt: entry.expiresAt,
+      maxDevices: entry.maxDevices,
       days
     });
+  })
+);
+
+app.patch(
+  "/api/admin/tokens/:id/limit",
+  requireAdminHeader,
+  asyncHandler(async (req, res) => {
+    const entry = await setTokenLimit(req.params.id, req.body?.maxDevices);
+    if (!entry) return res.status(404).json({ error: "Token not found" });
+    res.json({ ok: true, id: entry.id, maxDevices: entry.maxDevices });
+  })
+);
+
+app.delete(
+  "/api/admin/tokens/:id/devices",
+  requireAdminHeader,
+  asyncHandler(async (req, res) => {
+    const deviceId = String(req.query?.deviceId || "").trim();
+    const entry = await releaseDevice(req.params.id, deviceId);
+    if (!entry) return res.status(404).json({ error: "Token not found" });
+    res.json({ ok: true, id: entry.id, devices: entry.devices.length });
   })
 );
 
@@ -258,50 +337,22 @@ app.delete(
   })
 );
 
-app.post(
-  "/api/auth/activate",
-  asyncHandler(async (req, res) => {
-    const token = String(req.body?.token || "").trim();
-    const result = await validateToken(token);
-    if (!result.valid) {
-      return res.status(401).json(result);
-    }
-    await touchToken(token);
-    res.json({
-      valid: true,
-      expiresAt: result.expiresAt,
-      daysLeft: result.daysLeft,
-      label: result.label
-    });
-  })
-);
-
-app.post(
-  "/api/auth/validate",
-  asyncHandler(async (req, res) => {
-    const token = String(req.body?.token || "").trim();
-    const result = await validateToken(token);
-    if (!result.valid) {
-      return res.status(401).json(result);
-    }
-    await touchToken(token);
-    res.json({
-      valid: true,
-      expiresAt: result.expiresAt,
-      daysLeft: result.daysLeft,
-      label: result.label
-    });
-  })
-);
+app.post("/api/auth/activate", asyncHandler(handleAuth));
+app.post("/api/auth/validate", asyncHandler(handleAuth));
 
 app.use((err, _req, res, _next) => {
   console.error("[server]", err);
   res.status(500).json({ error: err?.message || "Server error" });
 });
 
-app.listen(PORT, () => {
-  const store = storageInfo();
-  console.log(`License API running on http://localhost:${PORT}`);
-  console.log(`Admin panel: http://localhost:${PORT}/admin/?key=YOUR_ADMIN_SECRET`);
-  console.log(`Token storage: ${store.backend} (${store.durable ? "durable" : "ephemeral file — set Upstash for Render free"})`);
-});
+// Tests import the app and bind their own port.
+if (process.env.NODE_ENV !== "test") {
+  app.listen(PORT, () => {
+    const store = storageInfo();
+    console.log(`License API running on http://localhost:${PORT}`);
+    console.log(`Admin panel: http://localhost:${PORT}/admin/?key=YOUR_ADMIN_SECRET`);
+    console.log(`Token storage: ${store.backend} (${store.durable ? "durable" : "ephemeral file — set Upstash for Render free"})`);
+  });
+}
+
+export { app };
