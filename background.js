@@ -8,8 +8,9 @@ const DEFAULTS = {
   autoComment: false,
   autoScroll: false,
   keepOnline: false,
+  autoRefresh: false,
+  refreshMinutes: 15,
   commentText: "Nice!",
-  reactions: ["like", "love"],
   likeDelayMs: [3500, 7000],
   commentDelayMs: [3500, 7000],
   actionDelayMs: [3500, 7000],
@@ -24,6 +25,39 @@ const DEFAULTS = {
 
 const LICENSE_KEY = "license";
 const API_URL_KEY = "licenseApiUrl";
+const DEVICE_KEY = "deviceId";
+
+/**
+ * How long automation may keep running while the license server is unreachable.
+ * Without this, blocking the server would turn a timed token into a permanent one.
+ */
+const OFFLINE_GRACE_MS = 72 * 60 * 60 * 1000;
+
+/** Server verdicts that mean "stop now", as opposed to a temporary outage. */
+const FATAL_LICENSE_REASONS = new Set([
+  "invalid",
+  "revoked",
+  "expired",
+  "seat-limit",
+  "device-required"
+]);
+
+const FB_TAB_URLS = [
+  "https://www.facebook.com/*",
+  "https://web.facebook.com/*",
+  "https://m.facebook.com/*"
+];
+
+const KEEP_ALIVE_ALARM = "fb-keep-alive";
+const AUTO_REFRESH_ALARM = "fb-auto-refresh";
+const LICENSE_ALARM = "fb-license-check";
+
+/** Floor between feed-exhausted reloads so a dry feed cannot loop reloads. */
+const MIN_REFRESH_GAP_MS = 90 * 1000;
+
+function facebookTabs() {
+  return chrome.tabs.query({ url: FB_TAB_URLS });
+}
 
 async function getApiUrl() {
   const data = await chrome.storage.local.get(API_URL_KEY);
@@ -35,6 +69,16 @@ async function setApiUrl(url) {
   const clean = String(url || "").trim().replace(/\/$/, "");
   await chrome.storage.local.set({ [API_URL_KEY]: clean || DEFAULT_LICENSE_API_URL });
   return getApiUrl();
+}
+
+/** Stable per-install id — one browser profile takes exactly one seat. */
+async function getDeviceId() {
+  const data = await chrome.storage.local.get(DEVICE_KEY);
+  const existing = String(data[DEVICE_KEY] || "").trim();
+  if (existing) return existing;
+  const id = crypto.randomUUID();
+  await chrome.storage.local.set({ [DEVICE_KEY]: id });
+  return id;
 }
 
 async function getStoredLicense() {
@@ -59,16 +103,12 @@ async function disableAutomation() {
     autoLike: false,
     autoComment: false,
     autoScroll: false,
-    keepOnline: false
+    keepOnline: false,
+    autoRefresh: false
   });
-  await chrome.alarms.clear("fb-keep-alive");
-  const tabs = await chrome.tabs.query({
-    url: [
-      "https://www.facebook.com/*",
-      "https://web.facebook.com/*",
-      "https://m.facebook.com/*"
-    ]
-  });
+  await chrome.alarms.clear(KEEP_ALIVE_ALARM);
+  await chrome.alarms.clear(AUTO_REFRESH_ALARM);
+  const tabs = await facebookTabs();
   await Promise.all(
     tabs.map((tab) =>
       chrome.tabs.sendMessage(tab.id, { type: "LICENSE_REVOKED" }).catch(() => {})
@@ -114,13 +154,18 @@ async function activateToken(token) {
     .trim()
     .replace(/[:\s]+$/g, "")
     .replace(/^["']|["']$/g, "");
-  const data = await apiRequest("/api/auth/activate", { token: clean });
+  const data = await apiRequest("/api/auth/activate", {
+    token: clean,
+    deviceId: await getDeviceId()
+  });
   const license = {
     token,
     expiresAt: data.expiresAt,
     daysLeft: data.daysLeft,
     label: data.label || "",
-    activatedAt: Date.now()
+    seats: data.seats || null,
+    activatedAt: Date.now(),
+    lastVerifiedAt: Date.now()
   };
   await saveLicense(license);
   return license;
@@ -139,43 +184,62 @@ async function validateStoredLicense({ forceRemote = false } = {}) {
   }
 
   if (!forceRemote) {
+    // Installs upgraded from an older build have no verification stamp yet, so
+    // wait for the first remote check instead of locking them out.
+    if (license.lastVerifiedAt && Date.now() - license.lastVerifiedAt > OFFLINE_GRACE_MS) {
+      await disableAutomation();
+      return { valid: false, reason: "offline-grace", expiresAt: license.expiresAt };
+    }
     return {
       valid: true,
       expiresAt: license.expiresAt,
       daysLeft: Math.ceil((license.expiresAt - Date.now()) / (24 * 60 * 60 * 1000)),
-      label: license.label || ""
+      label: license.label || "",
+      seats: license.seats || null
     };
   }
 
   try {
-    const data = await apiRequest("/api/auth/validate", { token: license.token });
+    const data = await apiRequest("/api/auth/validate", {
+      token: license.token,
+      deviceId: await getDeviceId()
+    });
     const updated = {
       ...license,
       expiresAt: data.expiresAt,
       daysLeft: data.daysLeft,
-      label: data.label || license.label
+      label: data.label || license.label,
+      seats: data.seats || license.seats || null,
+      lastVerifiedAt: Date.now()
     };
     await saveLicense(updated);
     return {
       valid: true,
       expiresAt: updated.expiresAt,
       daysLeft: updated.daysLeft,
-      label: updated.label
+      label: updated.label,
+      seats: updated.seats
     };
   } catch (err) {
     const code = err?.code || "invalid";
-    // Keep local license on temporary network issues (Render cold start, etc.).
+    // Tolerate temporary outages (Render cold start), but not forever.
     if (code === "offline" || code === "timeout") {
+      const since = license.lastVerifiedAt || license.activatedAt || 0;
+      if (Date.now() - since > OFFLINE_GRACE_MS) {
+        await disableAutomation();
+        return { valid: false, reason: "offline-grace", expiresAt: license.expiresAt };
+      }
       return {
         valid: true,
         expiresAt: license.expiresAt,
         daysLeft: Math.ceil((license.expiresAt - Date.now()) / (24 * 60 * 60 * 1000)),
         label: license.label || "",
+        seats: license.seats || null,
         offline: true
       };
     }
     // Only wipe on definitive server rejection.
-    if (code === "invalid" || code === "revoked" || code === "expired") {
+    if (FATAL_LICENSE_REASONS.has(code)) {
       await clearLicense();
       await disableAutomation();
     }
@@ -192,7 +256,7 @@ async function logoutLicense() {
 async function syncKeepAliveAlarm() {
   const license = await validateStoredLicense();
   if (!license.valid) {
-    await chrome.alarms.clear("fb-keep-alive");
+    await chrome.alarms.clear(KEEP_ALIVE_ALARM);
     return;
   }
 
@@ -201,22 +265,90 @@ async function syncKeepAliveAlarm() {
     "keepAliveMinutes"
   ]);
 
-  await chrome.alarms.clear("fb-keep-alive");
+  await chrome.alarms.clear(KEEP_ALIVE_ALARM);
   if (!keepOnline) return;
 
   const period = Math.max(1, Number(keepAliveMinutes) || DEFAULTS.keepAliveMinutes);
-  chrome.alarms.create("fb-keep-alive", {
+  chrome.alarms.create(KEEP_ALIVE_ALARM, {
     delayInMinutes: 1,
     periodInMinutes: period
   });
 }
 
+async function syncAutoRefreshAlarm() {
+  const license = await validateStoredLicense();
+  if (!license.valid) {
+    await chrome.alarms.clear(AUTO_REFRESH_ALARM);
+    return;
+  }
+
+  const { autoRefresh, refreshMinutes } = await chrome.storage.sync.get([
+    "autoRefresh",
+    "refreshMinutes"
+  ]);
+
+  await chrome.alarms.clear(AUTO_REFRESH_ALARM);
+  if (!autoRefresh) return;
+
+  const period = Math.max(1, Number(refreshMinutes) || DEFAULTS.refreshMinutes);
+  chrome.alarms.create(AUTO_REFRESH_ALARM, {
+    delayInMinutes: period,
+    periodInMinutes: period
+  });
+}
+
+async function syncAlarms() {
+  await syncKeepAliveAlarm();
+  await syncAutoRefreshAlarm();
+  chrome.alarms.create(LICENSE_ALARM, { periodInMinutes: 60 });
+}
+
+/**
+ * Reload a Facebook tab safely: the content script first stops its loop and
+ * drops any comment draft, otherwise Facebook blocks unload with "Leave page?".
+ */
+async function refreshTab(tabId) {
+  try {
+    const prep = await chrome.tabs.sendMessage(tabId, { type: "PREPARE_REFRESH" });
+    // Mid-comment: skip this round instead of losing the action.
+    if (prep && prep.ok === false) return { ok: false, reason: prep.reason || "busy" };
+  } catch {
+    // Content script gone (crashed / stale) — reloading is exactly the cure.
+  }
+
+  try {
+    await chrome.tabs.reload(tabId, { bypassCache: true });
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, reason: String(err?.message || err) };
+  }
+}
+
+async function refreshFacebookTabs() {
+  const tabs = await facebookTabs();
+  if (!tabs.length) return { ok: false, reason: "no-tab" };
+
+  let refreshed = 0;
+  for (const tab of tabs) {
+    const res = await refreshTab(tab.id);
+    if (res.ok) refreshed += 1;
+  }
+  await chrome.storage.local.set({ lastRefreshAt: Date.now() });
+  return { ok: refreshed > 0, refreshed };
+}
+
 chrome.runtime.onInstalled.addListener(async () => {
   const current = await chrome.storage.sync.get(null);
   await chrome.storage.sync.set({ ...DEFAULTS, ...current });
+  // Reaction picking was removed — Like is the only reaction now.
+  await chrome.storage.sync.remove("reactions");
   await validateStoredLicense({ forceRemote: true });
-  await syncKeepAliveAlarm();
-  chrome.alarms.create("fb-license-check", { periodInMinutes: 60 });
+  await syncAlarms();
+});
+
+// Alarms are dropped when the browser restarts without the worker running.
+chrome.runtime.onStartup.addListener(() => {
+  syncAlarms().catch(() => {});
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -224,15 +356,30 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.keepOnline || changes.keepAliveMinutes) {
     syncKeepAliveAlarm();
   }
+  if (changes.autoRefresh || changes.refreshMinutes) {
+    syncAutoRefreshAlarm();
+  }
 });
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
-  if (alarm.name === "fb-license-check") {
+  if (alarm.name === LICENSE_ALARM) {
     await validateStoredLicense({ forceRemote: true });
     return;
   }
 
-  if (alarm.name !== "fb-keep-alive") return;
+  if (alarm.name === AUTO_REFRESH_ALARM) {
+    const license = await validateStoredLicense();
+    if (!license.valid) return;
+    const { autoRefresh } = await chrome.storage.sync.get("autoRefresh");
+    if (!autoRefresh) {
+      await chrome.alarms.clear(AUTO_REFRESH_ALARM);
+      return;
+    }
+    await refreshFacebookTabs();
+    return;
+  }
+
+  if (alarm.name !== KEEP_ALIVE_ALARM) return;
 
   const license = await validateStoredLicense();
   if (!license.valid) return;
@@ -240,13 +387,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   const { keepOnline } = await chrome.storage.sync.get("keepOnline");
   if (!keepOnline) return;
 
-  const tabs = await chrome.tabs.query({
-    url: [
-      "https://www.facebook.com/*",
-      "https://web.facebook.com/*",
-      "https://m.facebook.com/*"
-    ]
-  });
+  const tabs = await facebookTabs();
 
   if (tabs.length === 0) {
     await chrome.tabs.create({
@@ -323,6 +464,47 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message?.type === "REFRESH_LICENSE") {
     validateStoredLicense({ forceRemote: true }).then(sendResponse);
+    return true;
+  }
+
+  // Content script asks for this when the feed stops yielding new posts.
+  if (message?.type === "REQUEST_REFRESH") {
+    (async () => {
+      const license = await validateStoredLicense();
+      if (!license.valid) {
+        sendResponse({ ok: false, reason: "license" });
+        return;
+      }
+      const { autoRefresh } = await chrome.storage.sync.get("autoRefresh");
+      if (!autoRefresh) {
+        sendResponse({ ok: false, reason: "disabled" });
+        return;
+      }
+      // The page loses its own cooldown on every reload, so gate it here.
+      const { lastRefreshAt = 0 } = await chrome.storage.local.get("lastRefreshAt");
+      if (Date.now() - lastRefreshAt < MIN_REFRESH_GAP_MS) {
+        sendResponse({ ok: false, reason: "cooldown" });
+        return;
+      }
+      const tabId = _sender?.tab?.id;
+      if (tabId) {
+        await chrome.storage.local.set({ lastRefreshAt: Date.now() });
+        await chrome.tabs.reload(tabId, { bypassCache: true }).catch(() => {});
+        sendResponse({ ok: true });
+        return;
+      }
+      sendResponse(await refreshFacebookTabs());
+    })();
+    return true;
+  }
+
+  if (message?.type === "REFRESH_TABS_NOW") {
+    refreshFacebookTabs().then(sendResponse);
+    return true;
+  }
+
+  if (message?.type === "GET_DEVICE_ID") {
+    getDeviceId().then((deviceId) => sendResponse({ deviceId }));
     return true;
   }
 
@@ -419,27 +601,21 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
           world: "MAIN",
           files: ["page-actions.js"]
         });
-        const action = String(message.action || "like");
-        const reaction = String(message.reaction || "like");
+        const action = message.action === "comment" ? "comment" : "like";
         const excludeIds = Array.isArray(message.excludeIds) ? message.excludeIds : [];
         const [{ result } = {}] = await chrome.scripting.executeScript({
           target: { tabId },
           world: "MAIN",
-          func: (actionName, reactionName, excluded) => {
+          func: (actionName, excluded) => {
             try {
-              if (actionName === "comment") {
-                return window.__fbhFindClick
-                  ? window.__fbhFindClick("comment", excluded)
-                  : { ok: false, reason: "bridge-missing" };
-              }
-              return window.__fbhReact
-                ? window.__fbhReact(reactionName, excluded)
+              return window.__fbhFindClick
+                ? window.__fbhFindClick(actionName, excluded)
                 : { ok: false, reason: "bridge-missing" };
             } catch (err) {
               return { ok: false, reason: String(err?.message || err) };
             }
           },
-          args: [action, reaction, excludeIds]
+          args: [action, excludeIds]
         });
         sendResponse(result || { ok: false, reason: "no-result" });
       } catch (err) {

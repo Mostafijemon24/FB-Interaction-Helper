@@ -4,7 +4,7 @@
  * Rules:
  * 1. Max 1 like per post, max 1 comment per post (tracked by post id).
  * 2. Never re-engage a post already liked OR commented (shared interacted set).
- * 3. Pattern: scroll 3–4 → react OR comment (one action) → scroll 3–4 → alternate.
+ * 3. Pattern: scroll 3–4 → like OR comment (one action) → scroll 3–4 → alternate.
  * 4. Never like+comment in the same turn.
  * 5. One orchestrator loop (no parallel like+comment spam).
  */
@@ -20,12 +20,19 @@
     interacted: new Set(),
     scrollsSinceAction: 0,
     scrollsNeeded: 3,
+    scrollHost: null,
+    scrollHostPath: "",
     lastActionAt: 0,
     lastSocial: null,
     socialFailStreak: 0,
     commenting: false,
+    lastRefreshAt: 0,
     dead: false
   };
+
+  /** Consecutive missed react/comment turns that mean "this feed is used up". */
+  const REFRESH_AFTER_FAILS = 6;
+  const MIN_REFRESH_GAP_MS = 90 * 1000;
 
   function extensionAlive() {
     try {
@@ -283,12 +290,7 @@
           minute: "2-digit",
           second: "2-digit"
         });
-        const action =
-          item.action === "comment"
-            ? "Commented"
-            : `${REACTION_DEFS[item.reaction]?.emoji || "👍"} ${
-                REACTION_DEFS[item.reaction]?.label || "Liked"
-              }`;
+        const action = item.action === "comment" ? "Commented" : "👍 Liked";
         const extra =
           item.action === "comment" && item.commentText
             ? `<div class="fbh-snippet">💬 ${escapeHtml(item.commentText)}</div>`
@@ -311,7 +313,7 @@
       .replace(/"/g, "&quot;");
   }
 
-  function markPostBadge(el, action, reaction) {
+  function markPostBadge(el, action) {
     const article = getArticle(el);
     if (!article) return;
     const style = window.getComputedStyle(article);
@@ -323,10 +325,7 @@
       article.appendChild(wrap);
     }
     const cls = action === "like" ? "liked" : "commented";
-    const text =
-      action === "like"
-        ? `${REACTION_DEFS[reaction]?.emoji || "👍"} ${REACTION_DEFS[reaction]?.label || "Liked"}`
-        : "Commented";
+    const text = action === "like" ? "👍 Liked" : "Commented";
     let chip = wrap.querySelector(`.${cls}`);
     if (!chip) {
       chip = document.createElement("span");
@@ -340,7 +339,6 @@
     const item = {
       id: entry.id,
       action: entry.action,
-      reaction: entry.reaction || (entry.action === "like" ? "like" : ""),
       author: entry.author || "Unknown",
       snippet: entry.snippet || "",
       url: entry.url || "",
@@ -394,57 +392,6 @@
     /^(comment|মন্তব্য|comentario|commenter|kommentieren)($|\s|:)/i;
   const COMMENT_POST_START =
     /^(comment|post|publish|send|মন্তব্য|পোস্ট|respuesta|antworten|publicar)($|\s|:)/i;
-
-  const REACTION_DEFS = {
-    like: {
-      label: "Like",
-      emoji: "👍",
-      match: /^(like|লাইক|পছন্দ)($|\s|:)/i
-    },
-    love: {
-      label: "Love",
-      emoji: "❤️",
-      match: /^(love|love it|ভালোবাসা|love reaction)($|\s|:)/i
-    },
-    care: {
-      label: "Care",
-      emoji: "🤗",
-      match: /^(care|যত্ন)($|\s|:)/i
-    },
-    haha: {
-      label: "Haha",
-      emoji: "😆",
-      match: /^(haha|হাহা|laugh)($|\s|:)/i
-    },
-    wow: {
-      label: "Wow",
-      emoji: "😮",
-      match: /^(wow|ওয়াও|surprised)($|\s|:)/i
-    },
-    sad: {
-      label: "Sad",
-      emoji: "😢",
-      match: /^(sad|দুঃখ|cry)($|\s|:)/i
-    },
-    angry: {
-      label: "Angry",
-      emoji: "😡",
-      match: /^(angry|রাগ|mad)($|\s|:)/i
-    }
-  };
-
-  function chosenReactions() {
-    const list = state.settings?.reactions;
-    if (Array.isArray(list) && list.length) {
-      return list.filter((r) => REACTION_DEFS[r]);
-    }
-    return ["like"];
-  }
-
-  function pickReactionType() {
-    const list = chosenReactions();
-    return pickRandom(list) || "like";
-  }
 
   function isLikeControl(el) {
     if (!el || isAlreadyLiked(el)) return false;
@@ -662,62 +609,6 @@
     el.dispatchEvent(new MouseEvent("mouseup", { ...opts, buttons: 0 }));
     el.dispatchEvent(new MouseEvent("click", { ...opts, buttons: 0 }));
     if (typeof el.click === "function") el.click();
-  }
-
-  async function hoverLikeForReactions(likeBtn) {
-    const opts = pointerOpts(likeBtn);
-    likeBtn.scrollIntoView({ block: "center", behavior: "smooth" });
-    await delay(350);
-    likeBtn.dispatchEvent(new MouseEvent("mouseover", opts));
-    likeBtn.dispatchEvent(new MouseEvent("mouseenter", opts));
-    likeBtn.dispatchEvent(new PointerEvent("pointermove", opts));
-    // Desktop FB opens the bar on hover; mobile/web often needs a long-press.
-    likeBtn.dispatchEvent(new PointerEvent("pointerdown", opts));
-    likeBtn.dispatchEvent(new MouseEvent("mousedown", opts));
-    await delay(850);
-  }
-
-  function findReactionOption(reactionKey) {
-    const def = REACTION_DEFS[reactionKey];
-    if (!def) return null;
-    const nodes = [
-      ...document.querySelectorAll('[aria-label], [role="button"], [role="menuitem"], [role="radio"]')
-    ];
-    for (const el of nodes) {
-      if (!visible(el)) continue;
-      const label = labelOf(el);
-      if (def.match.test(label)) return el;
-    }
-    return null;
-  }
-
-  async function applyReaction(likeBtn, reactionKey) {
-    if (reactionKey === "like") {
-      dispatchHumanClick(likeBtn);
-      return { ok: true, reaction: "like" };
-    }
-
-    await hoverLikeForReactions(likeBtn);
-    let option = findReactionOption(reactionKey);
-    if (!option) {
-      await delay(500);
-      option = findReactionOption(reactionKey);
-    }
-
-    // Release press after searching so UI does not stick.
-    const up = { ...pointerOpts(likeBtn), buttons: 0 };
-    likeBtn.dispatchEvent(new PointerEvent("pointerup", up));
-    likeBtn.dispatchEvent(new MouseEvent("mouseup", up));
-
-    if (option) {
-      await delay(120);
-      dispatchHumanClick(option);
-      return { ok: true, reaction: reactionKey };
-    }
-
-    // Fallback: plain like so automation still does something.
-    dispatchHumanClick(likeBtn);
-    return { ok: true, reaction: "like", fallback: true };
   }
 
   function editorText(box) {
@@ -1028,18 +919,197 @@
     return Boolean(inserted || got);
   }
 
+  function isReelsView() {
+    const path = location.pathname;
+    return (
+      path.startsWith("/reel/") ||
+      path.startsWith("/reels") ||
+      /\/videos\/reel\//.test(path)
+    );
+  }
+
+  function isVideoView() {
+    return isReelsView() || location.pathname.startsWith("/watch");
+  }
+
+  /** Document scrolls only when html/body actually overflow (feed, profile, groups). */
+  function documentScrollable() {
+    const doc = document.scrollingElement || document.documentElement;
+    return doc ? doc.scrollHeight - doc.clientHeight > 60 : false;
+  }
+
+  function isScrollHost(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el === document.body || el === document.documentElement) return false;
+    if (el.scrollHeight - el.clientHeight < 60) return false;
+    const overflowY = window.getComputedStyle(el).overflowY;
+    return overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay";
+  }
+
+  /**
+   * Watch / Reels render the feed inside an inner overflow container, so
+   * window.scrollBy() silently does nothing there. Find the real host under the
+   * viewport centre instead of assuming the document scrolls.
+   */
+  function findScrollHost() {
+    // Facebook is an SPA: a host from the previous route can stay connected.
+    if (state.scrollHostPath !== location.pathname) {
+      state.scrollHost = null;
+      state.scrollHostPath = location.pathname;
+    }
+
+    const cached = state.scrollHost;
+    if (cached?.isConnected && isScrollHost(cached)) return cached;
+    state.scrollHost = null;
+
+    const cx = Math.floor(window.innerWidth / 2);
+    const cy = Math.floor(window.innerHeight / 2);
+    const stack = document.elementsFromPoint(cx, cy) || [];
+    for (const hit of stack) {
+      let el = hit;
+      for (let depth = 0; el && depth < 14; depth++) {
+        if (isScrollHost(el)) {
+          state.scrollHost = el;
+          return el;
+        }
+        el = el.parentElement;
+      }
+    }
+
+    // Fallback: widest scrollable box that covers most of the viewport.
+    let best = null;
+    let bestArea = 0;
+    for (const el of document.querySelectorAll('div, main, section, [role="main"]')) {
+      if (!isScrollHost(el)) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.height < window.innerHeight * 0.4) continue;
+      const area = rect.width * rect.height;
+      if (area > bestArea) {
+        bestArea = area;
+        best = el;
+      }
+    }
+    state.scrollHost = best;
+    return best;
+  }
+
+  function dispatchWheel(el, deltaY) {
+    const rect = el.getBoundingClientRect();
+    el.dispatchEvent(
+      new WheelEvent("wheel", {
+        deltaY,
+        deltaMode: 0,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2
+      })
+    );
+  }
+
+  function pressKey(key, keyCode) {
+    const opts = {
+      key,
+      code: key,
+      keyCode,
+      which: keyCode,
+      bubbles: true,
+      cancelable: true,
+      composed: true
+    };
+    document.body.dispatchEvent(new KeyboardEvent("keydown", opts));
+    document.dispatchEvent(new KeyboardEvent("keydown", opts));
+    document.body.dispatchEvent(new KeyboardEvent("keyup", opts));
+    document.dispatchEvent(new KeyboardEvent("keyup", opts));
+  }
+
+  function findNextCardButton() {
+    for (const el of document.querySelectorAll('[role="button"], [aria-label], button')) {
+      if (!visible(el)) continue;
+      const label = (el.getAttribute("aria-label") || "").toLowerCase();
+      if (!label) continue;
+      if (/next card|next reel|next video|scroll down|পরের কার্ড|পরবর্তী/.test(label)) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  /**
+   * The reel tray keeps the same URL, so track the playing media too and treat
+   * either change as "moved to the next card".
+   */
+  function cardSignature() {
+    const media = [...document.querySelectorAll("video")]
+      .filter(visible)
+      .map((v) => v.currentSrc || v.src || "")
+      .join("|");
+    return `${location.pathname}::${media.slice(0, 300)}`;
+  }
+
+  /** Reels are viewport-snapped cards: advance by key / chevron, not by pixels. */
+  async function advanceCard() {
+    const before = cardSignature();
+    const btn = findNextCardButton();
+    if (btn) {
+      dispatchHumanClick(btn);
+      await delay(randBetween(500, 900));
+      if (cardSignature() !== before) return true;
+    }
+
+    pressKey("ArrowDown", 40);
+    await delay(randBetween(500, 900));
+    if (cardSignature() !== before) return true;
+
+    pressKey("PageDown", 34);
+    await delay(randBetween(400, 700));
+    return cardSignature() !== before;
+  }
+
+  async function scrollViewportBy(px) {
+    const host = findScrollHost();
+    if (host) {
+      const before = host.scrollTop;
+      host.scrollBy({ top: px, behavior: "smooth" });
+      await delay(randBetween(320, 520));
+      if (Math.abs(host.scrollTop - before) > 4) return true;
+
+      // Smooth scroll can be swallowed by virtualised lists — force it.
+      host.scrollTop = before + px;
+      await delay(200);
+      if (Math.abs(host.scrollTop - before) > 4) return true;
+
+      dispatchWheel(host, px);
+      await delay(250);
+      if (Math.abs(host.scrollTop - before) > 4) return true;
+      state.scrollHost = null;
+    }
+
+    if (documentScrollable()) {
+      const before = window.scrollY;
+      window.scrollBy({ top: px, behavior: "smooth" });
+      await delay(randBetween(320, 520));
+      if (Math.abs(window.scrollY - before) > 4) return true;
+    }
+
+    return false;
+  }
+
   async function autoScrollOnce() {
     dismissUnfinishedCommentDialog();
     await sendMessage({ type: "CLEAR_COMMENT_DRAFT_MAIN" });
     dismissUnfinishedCommentDialog();
 
     const range = state.settings?.scrollAmountPx || [400, 900];
-    window.scrollBy({
-      top: randBetween(range[0], range[1]),
-      behavior: "smooth"
-    });
+    const px = randBetween(range[0], range[1]);
     state.scrollsSinceAction += 1;
-    return true;
+
+    if (isReelsView() && (await advanceCard())) return true;
+    if (await scrollViewportBy(px)) return true;
+    // Watch feed and other snapped players only move on key nav.
+    if (isVideoView() && (await advanceCard())) return true;
+    return false;
   }
 
   async function doLikeOnce({ forced = false } = {}) {
@@ -1048,26 +1118,23 @@
       if (!chance(likeProb)) return { ok: false, reason: "skipped", found: 0 };
     }
 
-    const reaction = pickReactionType();
     const excluded = excludeIds();
 
     // Primary: MAIN-world structural finder (language-independent).
     const main = await sendMessage({
       type: "FIND_CLICK_MAIN",
       action: "like",
-      reaction,
       excludeIds: excluded
     });
 
     if (main?.ok) {
-      const id = main.postId || `react-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const id = main.postId || `like-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       rememberPost(id, "like");
       const author = "Feed post";
-      const snippet = main.label || REACTION_DEFS[main.reaction]?.label || "Reacted";
+      const snippet = main.label || "Like";
       await recordActivity({
         id,
         action: "like",
-        reaction: main.reaction || reaction,
         author,
         snippet,
         url: location.href
@@ -1075,9 +1142,7 @@
       return {
         ok: true,
         reason: "liked",
-        reaction: main.reaction || reaction,
-        fallback: !!main.fallback,
-        label: main.label || REACTION_DEFS[main.reaction || reaction]?.label,
+        label: main.label || "Like",
         author,
         snippet,
         found: 1,
@@ -1110,13 +1175,12 @@
     }
 
     const info = describePost(target);
-    const applied = await applyReaction(target, reaction);
+    dispatchHumanClick(target);
     rememberPost(id, "like", target);
-    markPostBadge(target, "like", applied.reaction);
+    markPostBadge(target, "like");
     await recordActivity({
       id,
       action: "like",
-      reaction: applied.reaction,
       author: info.author,
       snippet: info.snippet,
       url: info.url || id
@@ -1124,9 +1188,7 @@
     return {
       ok: true,
       reason: "liked",
-      reaction: applied.reaction,
-      fallback: !!applied.fallback,
-      label: REACTION_DEFS[applied.reaction]?.label || applied.reaction,
+      label: "Like",
       author: info.author,
       snippet: info.snippet,
       found: allLikeButtons.length,
@@ -1295,6 +1357,31 @@
     };
   }
 
+  /** Same feed with nothing new left — reload instead of scrolling forever. */
+  async function prepareForRefresh() {
+    stopLoops();
+    dismissUnfinishedCommentDialog();
+    await sendMessage({ type: "CLEAR_COMMENT_DRAFT_MAIN" });
+    dismissUnfinishedCommentDialog();
+    // A reload kills this timer; if it never lands, automation resumes instead
+    // of staying stopped forever.
+    setTimeout(() => {
+      if (state.dead || state.running) return;
+      loadSettingsAndMaybeStart().catch(() => {});
+    }, 20000);
+  }
+
+  async function requestRefresh(reason) {
+    if (!state.settings?.autoRefresh) return false;
+    if (state.commenting) return false;
+    if (Date.now() - state.lastRefreshAt < MIN_REFRESH_GAP_MS) return false;
+
+    state.lastRefreshAt = Date.now();
+    await prepareForRefresh();
+    const res = await sendMessage({ type: "REQUEST_REFRESH", reason });
+    return Boolean(res?.ok);
+  }
+
   function resetScrollQuota({ clearFails = true } = {}) {
     const range = state.settings?.scrollsBeforeAction || [2, 3];
     state.scrollsNeeded = randBetween(range[0], range[1]);
@@ -1303,7 +1390,7 @@
   }
 
   /**
-   * Scroll 3–4 steps → one social action (react OR comment) → scroll again → alternate.
+   * Scroll 3–4 steps → one social action (like OR comment) → scroll again → alternate.
    * Never runs like + comment in the same turn.
    */
   function pickPlan() {
@@ -1361,7 +1448,7 @@
     };
 
     // Strict 1:1 when both ON — never steal a comment slot with a like fallback
-    // (that was causing ~5 reacts per 1 comment).
+    // (that was causing ~5 likes per 1 comment).
     if (s.autoLike && s.autoComment) {
       const only = preferred === "comment" ? "comment" : "like";
       const success = await runOne(only);
@@ -1416,6 +1503,10 @@
             resetScrollQuota({ clearFails: false });
             await autoScrollOnce();
           }
+          if (state.socialFailStreak >= REFRESH_AFTER_FAILS) {
+            if (await requestRefresh("feed-exhausted")) return;
+            state.socialFailStreak = 0;
+          }
           if (state.socialFailStreak <= 5 || state.socialFailStreak % 4 === 0) {
             ensureActivityPanel();
             const list = document.querySelector("#fbh-activity-panel .fbh-list");
@@ -1423,7 +1514,7 @@
               const note = document.createElement("div");
               note.className = "fbh-item";
               note.innerHTML = `<div class="fbh-meta"><b class="like">Retry</b></div>
-                <div class="fbh-snippet">React/Comment missed (${escapeHtml(why)}). Scrolling for new posts #${state.socialFailStreak}</div>`;
+                <div class="fbh-snippet">Like/Comment missed (${escapeHtml(why)}). Scrolling for new posts #${state.socialFailStreak}</div>`;
               list.prepend(note);
             }
           }
@@ -1494,12 +1585,12 @@
     }
   }
 
-  function keepAliveTick() {
+  async function keepAliveTick() {
     window.focus();
-    window.scrollBy({ top: randBetween(40, 120), behavior: "smooth" });
-    setTimeout(() => {
-      window.scrollBy({ top: -randBetween(20, 80), behavior: "smooth" });
-    }, randBetween(500, 1500));
+    // Reels/Watch would freeze on window.scrollBy, so nudge the real host.
+    await scrollViewportBy(randBetween(40, 120));
+    await delay(randBetween(500, 1500));
+    await scrollViewportBy(-randBetween(20, 80));
   }
 
   try {
@@ -1520,9 +1611,20 @@
         return true;
       }
       if (message?.type === "KEEP_ALIVE_TICK") {
-        keepAliveTick();
+        keepAliveTick().catch((err) => markDead(err));
         sendResponse({ ok: true });
         return false;
+      }
+      if (message?.type === "PREPARE_REFRESH") {
+        if (state.commenting) {
+          sendResponse({ ok: false, reason: "commenting" });
+          return false;
+        }
+        state.lastRefreshAt = Date.now();
+        prepareForRefresh()
+          .then(() => sendResponse({ ok: true }))
+          .catch(() => sendResponse({ ok: true }));
+        return true;
       }
       if (message?.type === "RUN_ONCE") {
         (async () => {

@@ -12,7 +12,7 @@
         <img class="logo" src="icons/icon48.png" alt="" width="40" height="40" />
         <h1>FB Helper</h1>
         <p class="tagline">
-          Fully automatic: scroll → react → comment → report
+          Fully automatic: scroll → like → comment → report
         </p>
       </header>
 
@@ -27,39 +27,23 @@
             Start Full Auto
           </button>
           <p class="auto-note">
-            Turns on Scroll + React + Comment, saves, and runs on the open Facebook tab.
-            No manual Like/Comment clicks needed.
+            Turns on Scroll + Like + Comment + Auto Refresh, saves, and runs on the
+            open Facebook tab. No manual Like/Comment clicks needed.
           </p>
 
           <label class="toggle">
             <span class="toggle-copy">
-              <strong>Auto-React</strong>
-              <small>Alternates 1:1 with Comment after 2–3 scrolls</small>
+              <strong>Auto-Like</strong>
+              <small>Plain 👍 Like only · alternates 1:1 with Comment after 2–3 scrolls</small>
             </span>
             <input type="checkbox" id="autoLike" />
             <span class="switch" aria-hidden="true"></span>
           </label>
 
-          <div class="reaction-picker">
-            <div class="speed-head">
-              <span>Reactions</span>
-              <strong id="reactionHint">pick one or more</strong>
-            </div>
-            <div class="reaction-grid" id="reactionGrid">
-              <label class="reaction-chip"><input type="checkbox" value="like" checked /> 👍 Like</label>
-              <label class="reaction-chip"><input type="checkbox" value="love" checked /> ❤️ Love</label>
-              <label class="reaction-chip"><input type="checkbox" value="care" /> 🤗 Care</label>
-              <label class="reaction-chip"><input type="checkbox" value="haha" /> 😆 Haha</label>
-              <label class="reaction-chip"><input type="checkbox" value="wow" /> 😮 Wow</label>
-              <label class="reaction-chip"><input type="checkbox" value="sad" /> 😢 Sad</label>
-              <label class="reaction-chip"><input type="checkbox" value="angry" /> 😡 Angry</label>
-            </div>
-          </div>
-
           <label class="toggle">
             <span class="toggle-copy">
               <strong>Auto-Comment</strong>
-              <small>Alternates 1:1 with React after 2–3 scrolls</small>
+              <small>Alternates 1:1 with Like after 2–3 scrolls</small>
             </span>
             <input type="checkbox" id="autoComment" />
             <span class="switch" aria-hidden="true"></span>
@@ -68,7 +52,7 @@
           <label class="toggle">
             <span class="toggle-copy">
               <strong>Auto-Scroll</strong>
-              <small>Runs with React/Comment automatically</small>
+              <small>Runs with Like/Comment automatically</small>
             </span>
             <input type="checkbox" id="autoScroll" />
             <span class="switch" aria-hidden="true"></span>
@@ -123,6 +107,24 @@
             <span>Keep-alive interval (minutes)</span>
             <input type="number" id="keepAliveMinutes" min="1" max="60" step="1" />
           </label>
+
+          <label class="toggle">
+            <span class="toggle-copy">
+              <strong>Auto Refresh</strong>
+              <small>Reloads the feed on a timer, and when no new posts are left</small>
+            </span>
+            <input type="checkbox" id="autoRefresh" />
+            <span class="switch" aria-hidden="true"></span>
+          </label>
+
+          <label class="field compact">
+            <span>Refresh every (minutes)</span>
+            <input type="number" id="refreshMinutes" min="1" max="240" step="1" />
+          </label>
+
+          <button type="button" id="refreshNow" class="btn ghost wide">
+            Refresh now
+          </button>
         </section>
 
         <section class="card">
@@ -154,7 +156,7 @@
           <button type="button" id="save" class="btn primary">Save settings</button>
           <p class="auto-note subtle">Optional test buttons (not required for full auto):</p>
           <div class="btn-row">
-            <button type="button" id="likeOnce" class="btn ghost">React</button>
+            <button type="button" id="likeOnce" class="btn ghost">Like</button>
             <button type="button" id="commentOnce" class="btn ghost">Comment</button>
             <button type="button" id="scrollOnce" class="btn ghost">Scroll</button>
           </div>

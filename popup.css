@@ -280,44 +280,6 @@ body {
   margin: 10px 0 6px;
 }
 
-.reaction-picker {
-  margin: 4px 0 8px;
-  padding: 10px 0 4px;
-  border-top: 1px solid var(--line);
-}
-
-.reaction-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.reaction-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 6px 8px;
-  border-radius: 999px;
-  border: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.75);
-  font-size: 11px;
-  font-weight: 650;
-  cursor: pointer;
-  user-select: none;
-}
-
-.reaction-chip:has(input:checked) {
-  border-color: rgba(13, 148, 136, 0.55);
-  background: rgba(13, 148, 136, 0.12);
-  color: #0f766e;
-}
-
-.reaction-chip input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
 .field {
   display: flex;
   flex-direction: column;
@@ -409,6 +371,11 @@ input[type="number"]:focus {
 
 .btn.primary:hover {
   box-shadow: 0 10px 24px rgba(3, 105, 161, 0.34);
+}
+
+.btn.wide {
+  width: 100%;
+  margin-top: 10px;
 }
 
 .btn.ghost {

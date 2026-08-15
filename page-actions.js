@@ -2,6 +2,7 @@
  * MAIN-world helpers for Facebook engagement controls.
  * Structural detection (Like/Comment/Share row) works across languages.
  * Skips posts already marked data-fbh-acted / listed in excludeIds.
+ * Only the plain Like button is clicked — the reaction bar is never opened.
  */
 (() => {
   function visible(el) {
@@ -270,72 +271,6 @@
       if (article) article.setAttribute("data-fbh-post-id", postId);
     }
     return { ok: true, label, postId, probe: probe(list) };
-  };
-
-  window.__fbhReact = function __fbhReact(reaction, excludeIds) {
-    const list = Array.isArray(excludeIds) ? excludeIds : [];
-    const key = String(reaction || "like").toLowerCase();
-    const likeBtn = findLikeButton(list);
-    if (!likeBtn) return { ok: false, reason: "no-target", probe: probe(list) };
-
-    const postId = getPostId(likeBtn);
-
-    if (key === "like") {
-      clickEl(likeBtn);
-      markActed(likeBtn, "like");
-      return { ok: true, reaction: "like", label: nameOf(likeBtn), postId };
-    }
-
-    const r = likeBtn.getBoundingClientRect();
-    const opts = {
-      bubbles: true,
-      cancelable: true,
-      view: window,
-      clientX: r.left + r.width / 2,
-      clientY: r.top + r.height / 2,
-      button: 0,
-      buttons: 1
-    };
-    likeBtn.scrollIntoView({ block: "center" });
-    likeBtn.dispatchEvent(new MouseEvent("mouseover", opts));
-    likeBtn.dispatchEvent(new MouseEvent("mouseenter", opts));
-    likeBtn.dispatchEvent(new PointerEvent("pointerdown", opts));
-    likeBtn.dispatchEvent(new MouseEvent("mousedown", opts));
-
-    const deadline = Date.now() + 1200;
-    let option = null;
-    const matchers = {
-      love: /^(love|ভালোবাসা)/i,
-      care: /^(care|যত্ন)/i,
-      haha: /^(haha|হাহা)/i,
-      wow: /^(wow|ওয়াও)/i,
-      sad: /^(sad|দুঃখ)/i,
-      angry: /^(angry|রাগ)/i
-    };
-    const re = matchers[key];
-    while (Date.now() < deadline && !option) {
-      for (const el of document.querySelectorAll('[role="button"], [role="menuitem"], [aria-label]')) {
-        if (!visible(el)) continue;
-        const n = nameOf(el);
-        if (re && re.test(n)) {
-          option = el;
-          break;
-        }
-      }
-    }
-
-    likeBtn.dispatchEvent(new PointerEvent("pointerup", { ...opts, buttons: 0 }));
-    likeBtn.dispatchEvent(new MouseEvent("mouseup", { ...opts, buttons: 0 }));
-
-    if (option) {
-      clickEl(option);
-      markActed(likeBtn, "like");
-      return { ok: true, reaction: key, label: nameOf(option), postId };
-    }
-
-    clickEl(likeBtn);
-    markActed(likeBtn, "like");
-    return { ok: true, reaction: "like", label: nameOf(likeBtn), postId, fallback: true };
   };
 
   window.__fbhProbe = function __fbhProbe(excludeIds) {
