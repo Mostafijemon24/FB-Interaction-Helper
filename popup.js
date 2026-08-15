@@ -92,12 +92,21 @@ async function clearLocalLicense() {
   chrome.runtime.sendMessage({ type: "LOGOUT_LICENSE" }).catch(() => {});
 }
 
-function setStatus(text, type = "ok") {
+/**
+ * A message belongs in exactly one place: the license card while locked (or for
+ * license actions), otherwise the automation panel. Writing to both printed the
+ * same line twice once the panel was unlocked.
+ */
+function setStatus(text, type = "ok", where = "auto") {
+  const locked = $("appPanel").hidden;
+  const target =
+    where === "license" || (where === "auto" && locked) ? "authStatus" : "status";
   for (const id of ["authStatus", "status"]) {
     const el = $(id);
     if (!el) continue;
-    el.textContent = text || "";
-    el.className = text ? `status ${type === "ok" ? "ok" : "bad"}` : "status";
+    const mine = id === target;
+    el.textContent = mine ? text || "" : "";
+    el.className = mine && text ? `status ${type === "ok" ? "ok" : "bad"}` : "status";
   }
 }
 
@@ -483,33 +492,33 @@ async function activateToken() {
   $("apiUrl").value = apiUrl;
 
   if (!apiUrl) {
-    setStatus("Enter license server URL.", "bad");
+    setStatus("Enter license server URL.", "bad", "license");
     return;
   }
   if (!token || !token.startsWith("fbh_")) {
-    setStatus("Paste a valid token starting with fbh_", "bad");
+    setStatus("Paste a valid token starting with fbh_", "bad", "license");
     return;
   }
 
   $("activate").disabled = true;
   $("activate").textContent = "Connecting…";
-  setStatus("Connecting… first time may take up to 60 seconds.", "ok");
+  setStatus("Connecting… first time may take up to 60 seconds.", "ok", "license");
 
   try {
     const allowed = await ensureHostPermission(apiUrl);
     if (!allowed) {
-      setStatus("Allow extension permission for the license server.", "bad");
+      setStatus("Allow extension permission for the license server.", "bad", "license");
       return;
     }
 
-    setStatus("Waking server… first time may take up to 60 seconds.", "ok");
+    setStatus("Waking server… first time may take up to 60 seconds.", "ok", "license");
     await wakeServer(apiUrl);
 
-    setStatus("Verifying token…", "ok");
+    setStatus("Verifying token…", "ok", "license");
     const result = await activateOnServer(apiUrl, token);
 
     if (!result.valid) {
-      setStatus(licenseErrorMessage(result), "bad");
+      setStatus(licenseErrorMessage(result), "bad", "license");
       return;
     }
 
@@ -523,9 +532,9 @@ async function activateToken() {
     });
 
     await refreshLicenseUi();
-    setStatus(`Connected · valid until ${fmtDate(result.expiresAt)}`, "ok");
+    setStatus(`Connected · valid until ${fmtDate(result.expiresAt)}`, "ok", "license");
   } catch (err) {
-    setStatus(String(err.message || err), "bad");
+    setStatus(String(err.message || err), "bad", "license");
   } finally {
     $("activate").disabled = false;
     $("activate").textContent = "Connect";
@@ -535,7 +544,7 @@ async function activateToken() {
 async function logout() {
   await clearLocalLicense();
   await refreshLicenseUi();
-  setStatus("Disconnected. Extension is locked.", "bad");
+  setStatus("Disconnected. Extension is locked.", "bad", "license");
 }
 
 $("save").addEventListener("click", () => {
