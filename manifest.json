@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FB Interaction Helper",
-  "version": "1.2.0",
+  "version": "1.2.33",
   "description": "Educational Manifest V3 helper for timed Like/Comment actions, auto refresh, and session keep-alive on Facebook.",
   "author": "Mostafij Emon",
   "homepage_url": "https://github.com/mostafijemon24",
@@ -42,7 +42,7 @@
         "https://web.facebook.com/*",
         "https://m.facebook.com/*"
       ],
-      "js": ["content.js"],
+      "js": ["feed-overlay.js", "content.js"],
       "run_at": "document_idle"
     }
   ]

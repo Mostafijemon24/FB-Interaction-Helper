@@ -71,13 +71,28 @@
   }
 
   function selectAll(el) {
-    el.focus();
+    if (!el) return false;
+    try {
+      el.focus();
+    } catch {
+      return false;
+    }
+    if (document.activeElement !== el && !el.contains(document.activeElement)) return false;
     try {
       const range = document.createRange();
       range.selectNodeContents(el);
       const sel = window.getSelection();
       sel.removeAllRanges();
       sel.addRange(range);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function collapseSelection() {
+    try {
+      window.getSelection()?.removeAllRanges();
     } catch {
       // ignore
     }
@@ -102,12 +117,12 @@
       // ignore
     }
 
-    selectAll(el);
-    try {
-      document.execCommand("selectAll", false, null);
-      document.execCommand("delete", false, null);
-    } catch {
-      // ignore
+    if (selectAll(el)) {
+      try {
+        document.execCommand("delete", false, null);
+      } catch {
+        // ignore
+      }
     }
 
     if (readText(el)) {
@@ -295,9 +310,12 @@
       }
 
       const how = submit(el);
+      collapseSelection();
       return { ok: true, reason: how, textLen: want.length, got: finalGot };
     } finally {
       el.removeAttribute("data-fbh-filling");
+      el.removeAttribute("data-fbh-target");
+      collapseSelection();
     }
   };
 
@@ -309,6 +327,7 @@
       clearBox(el);
       cleared += 1;
     }
+    collapseSelection();
     return { ok: true, cleared };
   };
 })();
