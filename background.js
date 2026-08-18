@@ -143,7 +143,10 @@ async function apiRequest(path, body, timeoutMs = 45000) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const apiErr = new Error(data.reason || data.error || "License request failed");
-    apiErr.code = data.reason || "invalid";
+    // A 5xx / 429 is the host struggling (Render cold start), not a verdict on
+    // the token — treating those as "invalid" used to wipe working licenses.
+    const temporary = res.status >= 500 || res.status === 408 || res.status === 429;
+    apiErr.code = data.reason || (temporary ? "offline" : "invalid");
     throw apiErr;
   }
   return data;
@@ -411,16 +414,24 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  // Always answer: a missing sendResponse leaves the content script waiting.
   if (message?.type === "GET_SETTINGS") {
-    validateStoredLicense().then(async (license) => {
-      const settings = await chrome.storage.sync.get(null);
-      sendResponse({ ...settings, license });
-    });
+    (async () => {
+      try {
+        const license = await validateStoredLicense();
+        const settings = await chrome.storage.sync.get(null);
+        sendResponse({ ...settings, license });
+      } catch (err) {
+        sendResponse({ error: String(err?.message || err) });
+      }
+    })();
     return true;
   }
 
   if (message?.type === "CHECK_LICENSE") {
-    validateStoredLicense().then(sendResponse);
+    validateStoredLicense()
+      .then(sendResponse)
+      .catch((err) => sendResponse({ valid: false, reason: "check-failed", error: String(err?.message || err) }));
     return true;
   }
 
@@ -530,7 +541,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await chrome.scripting.executeScript({
           target: { tabId },
           world: "MAIN",
-          files: ["page-comment.js"]
+          files: ["feed-overlay.js", "page-comment.js"]
         });
         const [{ result } = {}] = await chrome.scripting.executeScript({
           target: { tabId },
@@ -565,7 +576,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await chrome.scripting.executeScript({
           target: { tabId },
           world: "MAIN",
-          files: ["page-comment.js"]
+          files: ["feed-overlay.js", "page-comment.js"]
         });
         const [{ result } = {}] = await chrome.scripting.executeScript({
           target: { tabId },
@@ -599,7 +610,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await chrome.scripting.executeScript({
           target: { tabId },
           world: "MAIN",
-          files: ["page-actions.js"]
+          files: ["feed-overlay.js", "page-actions.js"]
         });
         const action = message.action === "comment" ? "comment" : "like";
         const excludeIds = Array.isArray(message.excludeIds) ? message.excludeIds : [];
@@ -636,7 +647,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
         await chrome.scripting.executeScript({
           target: { tabId },
           world: "MAIN",
-          files: ["page-actions.js"]
+          files: ["feed-overlay.js", "page-actions.js"]
         });
         const [{ result } = {}] = await chrome.scripting.executeScript({
           target: { tabId },
