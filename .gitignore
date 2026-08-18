@@ -1,4 +1,5 @@
 .DS_Store
+dist/
 *.log
 .env
 server/node_modules/
